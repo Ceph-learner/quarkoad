@@ -22,13 +22,48 @@ export default function LoginDialog(props: LoginDialogProps) {
 
   const stopPolling = () => {
     if (pollTimer !== undefined) {
-      window.clearInterval(pollTimer);
+      window.clearTimeout(pollTimer);
       pollTimer = undefined;
     }
   };
 
+  const scheduleNextPoll = (tokenAtStart: string) => {
+    stopPolling();
+    pollTimer = window.setTimeout(async () => {
+      if (!props.open || tokenAtStart !== activeToken) {
+        stopPolling();
+        return;
+      }
+      try {
+        const res = await pollQrLogin(tokenAtStart);
+        if (!props.open || tokenAtStart !== activeToken) {
+          return;
+        }
+        if (res.status === "confirmed") {
+          stopPolling();
+          activeToken = "";
+          setStatusText("登录成功，正在同步账户...");
+          props.onSuccess();
+        } else if (res.status === "expired") {
+          stopPolling();
+          activeToken = "";
+          setExpired(true);
+          setStatusText("二维码已过期，请点击刷新");
+        } else {
+          scheduleNextPoll(tokenAtStart);
+        }
+      } catch (err) {
+        if (tokenAtStart === activeToken && props.open) {
+          stopPolling();
+          setError(String(err));
+        }
+      }
+    }, 1500);
+  };
+
   const beginQr = async () => {
     stopPolling();
+    activeToken = "";
     setError("");
     setExpired(false);
     setBusy(true);
@@ -37,30 +72,14 @@ export default function LoginDialog(props: LoginDialogProps) {
 
     try {
       const session = await startQrLogin();
-      activeToken = session.token;
+      if (!props.open || method() !== "qr") {
+        return;
+      }
+      const tokenAtStart = session.token;
+      activeToken = tokenAtStart;
       setQrSvg(session.qrSvg);
       setStatusText("请使用夸克 App 扫描下方二维码登录");
-      pollTimer = window.setInterval(async () => {
-        if (!activeToken || !props.open) {
-          stopPolling();
-          return;
-        }
-        try {
-          const res = await pollQrLogin(activeToken);
-          if (res.status === "confirmed") {
-            stopPolling();
-            setStatusText("登录成功，正在同步账户...");
-            props.onSuccess();
-          } else if (res.status === "expired") {
-            stopPolling();
-            setExpired(true);
-            setStatusText("二维码已过期，请点击刷新");
-          }
-        } catch (err) {
-          stopPolling();
-          setError(String(err));
-        }
-      }, 1500);
+      scheduleNextPoll(tokenAtStart);
     } catch (err) {
       setError(String(err));
       setStatusText("二维码获取失败");

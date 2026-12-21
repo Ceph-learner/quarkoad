@@ -81,7 +81,28 @@ pub async fn get_auth_status(state: State<'_, AppState>) -> Result<AuthStatusPay
         (None, None, false)
     };
 
-    let active = state.active_vault();
+    let mut active = state.active_vault();
+    if valid_login {
+        if let Some(mut unlocked) = active.clone() {
+            if unlocked.profile.vault_root_fid == "0" {
+                if let Ok(root) = state
+                    .client
+                    .ensure_vault_root(&unlocked.profile.vault_root_name)
+                    .await
+                {
+                    unlocked.profile.vault_root_fid = root.fid;
+                    unlocked.profile.updated_at = now_epoch_secs();
+                    if let Ok(db) = state.db.lock() {
+                        let _ = db.save_vault_profile(&unlocked.profile);
+                    }
+                    if let Ok(mut guard) = state.vault.write() {
+                        *guard = Some(unlocked.clone());
+                    }
+                    active = Some(unlocked);
+                }
+            }
+        }
+    }
     let db_profile = state
         .db
         .lock()
@@ -192,12 +213,21 @@ pub async fn open_webview_login(app: AppHandle) -> Result<(), String> {
 
             if jar.has_auth_cookies() {
                 let serialized = jar.to_header_string();
-                let state = app_handle.state::<AppState>();
-                state.client.set_cookie_header(&serialized);
-                let _ = state.credentials.set_secret(KEY_QUARK_COOKIE, &serialized);
-                let _ = app_handle.emit_to("main", "quark-login-success", ());
-                let _ = window.close();
-                break;
+                let verified = match quark_client::QuarkClient::new() {
+                    Ok(temp_client) => {
+                        temp_client.set_cookie_header(&serialized);
+                        temp_client.fetch_account_info().await.is_ok()
+                    }
+                    Err(_) => false,
+                };
+                if verified {
+                    let state = app_handle.state::<AppState>();
+                    state.client.set_cookie_header(&serialized);
+                    let _ = state.credentials.set_secret(KEY_QUARK_COOKIE, &serialized);
+                    let _ = app_handle.emit_to("main", "quark-login-success", ());
+                    let _ = window.close();
+                    break;
+                }
             }
         }
     });

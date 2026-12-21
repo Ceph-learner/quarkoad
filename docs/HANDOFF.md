@@ -1,6 +1,6 @@
 # Handoff Guide
 
-## Current Status: M2 Complete (Awaiting Review & Tag `v0.1.0-m2`)
+## Current Status: M2 Complete (Tagged `v0.1.0-m2`)
 
 ### Completed in M2
 - Implemented `crates/vault-store` SQLite WAL database (`vault_profiles`, `upload_tasks`, `upload_parts`, `playback_progress`, `app_settings`) and `WindowsKeyringStore` (`cfg(windows)` DPAPI).

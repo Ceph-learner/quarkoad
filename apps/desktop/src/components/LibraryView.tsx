@@ -49,27 +49,33 @@ export default function LibraryView(props: LibraryViewProps) {
 
   createEffect(() => {
     const profile = props.auth.vaultProfile;
-    if (props.auth.loggedIn && props.auth.vaultUnlocked && profile) {
-      if (crumbs().length === 0) {
-        setCrumbs([{ fid: profile.vaultRootFid, label: profile.vaultRootName }]);
+    if (!props.auth.loggedIn || !props.auth.vaultUnlocked || !profile) {
+      setCrumbs([]);
+      setEntries([]);
+      return;
+    }
+    setCrumbs((prev) => {
+      if (prev.length === 0 || prev[0].fid !== profile.vaultRootFid) {
+        return [{ fid: profile.vaultRootFid, label: profile.vaultRootName }];
       }
-      const fid = currentFid() || profile.vaultRootFid;
+      return prev;
+    });
+  });
+
+  createEffect(() => {
+    const fid = currentFid();
+    if (props.auth.loggedIn && props.auth.vaultUnlocked && fid) {
       void loadFolder(fid);
     }
   });
 
   const enterFolder = (entry: DecryptedEntry) => {
     if (!entry.isDir) return;
-    setCrumbs([...crumbs(), { fid: entry.fid, label: entry.displayName }]);
-    void loadFolder(entry.fid);
+    setCrumbs((prev) => [...prev, { fid: entry.fid, label: entry.displayName }]);
   };
 
   const jumpToCrumb = (idx: number) => {
-    const next = crumbs().slice(0, idx + 1);
-    setCrumbs(next);
-    if (next.length > 0) {
-      void loadFolder(next[next.length - 1].fid);
-    }
+    setCrumbs((prev) => prev.slice(0, idx + 1));
   };
 
   const handleCreateFolder = async (e: Event) => {

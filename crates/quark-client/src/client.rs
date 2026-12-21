@@ -5,7 +5,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use qrcode::render::svg;
 use qrcode::QrCode;
-use reqwest::header::{HeaderMap, HeaderValue, COOKIE, ORIGIN, RANGE, REFERER, USER_AGENT};
+use reqwest::header::{
+    HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE, COOKIE, ORIGIN, RANGE, REFERER, USER_AGENT,
+};
 use reqwest::{Client, Response};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -13,8 +15,9 @@ use vault_crypt::VaultCipher;
 
 use crate::error::QuarkClientError;
 use crate::models::{
-    AccountInfo, DecryptedEntry, DownloadLink, FileListPage, MemberInfo, QrLoginSession,
-    QrPollStatus, RawFileItem, RawMemberData, RemoteItem,
+    AccountInfo, DecryptedEntry, DownloadLink, FileListPage, MemberInfo, OssPartResult,
+    QrLoginSession, QrPollStatus, RawFileItem, RawMemberData, RemoteItem, UploadHashResponse,
+    UploadPreResponse,
 };
 use crate::session::CookieMap;
 
@@ -31,6 +34,7 @@ pub struct QuarkEndpoints {
     pub pan_base: String,
     pub drive_pc_base: String,
     pub drive_web_base: String,
+    pub oss_base_override: Option<String>,
 }
 
 impl Default for QuarkEndpoints {
@@ -40,6 +44,7 @@ impl Default for QuarkEndpoints {
             pan_base: "https://pan.quark.cn".to_owned(),
             drive_pc_base: "https://drive-pc.quark.cn".to_owned(),
             drive_web_base: "https://drive.quark.cn".to_owned(),
+            oss_base_override: None,
         }
     }
 }
@@ -578,6 +583,298 @@ impl QuarkClient {
     /// Exposes the configured endpoints (used internally by `transfer-manager`).
     pub fn endpoints(&self) -> &QuarkEndpoints {
         &self.endpoints
+    }
+
+    fn oss_object_url(&self, bucket: &str, obj_key: &str) -> String {
+        let trimmed_key = obj_key.trim_start_matches('/');
+        match &self.endpoints.oss_base_override {
+            Some(base) => format!("{}/{bucket}/{trimmed_key}", base.trim_end_matches('/')),
+            None => format!("https://{bucket}.pds.quark.cn/{trimmed_key}"),
+        }
+    }
+
+    /// Initiates a Quark Drive multipart upload session (`POST /file/upload/pre`).
+    pub async fn upload_pre(
+        &self,
+        pdir_fid: &str,
+        encrypted_file_name: &str,
+        ciphertext_size: u64,
+    ) -> Result<UploadPreResponse, QuarkClientError> {
+        let url = format!(
+            "{}/1/clouddrive/file/upload/pre?pr=ucpro&fr=pc",
+            self.endpoints.drive_pc_base
+        );
+        let now_ms = now_epoch_secs() * 1000;
+        let payload = json!({
+            "ccp_hash_update": true,
+            "dir_name": "",
+            "file_name": encrypted_file_name,
+            "format_type": "application/octet-stream",
+            "l_created_at": now_ms,
+            "l_updated_at": now_ms,
+            "pdir_fid": pdir_fid,
+            "size": ciphertext_size,
+        });
+        let body = self.post_json(&url, &payload).await?;
+        check_drive_status(&body)?;
+
+        let data = body.get("data").unwrap_or(&Value::Null);
+        let finish = data.get("finish").and_then(Value::as_bool).unwrap_or(false);
+        let fid = data.get("fid").and_then(Value::as_str).map(str::to_owned);
+        let callback_json = data
+            .get("callback")
+            .map(|v| {
+                if let Some(s) = v.as_str() {
+                    s.to_owned()
+                } else {
+                    v.to_string()
+                }
+            })
+            .unwrap_or_default();
+        let part_size = body
+            .pointer("/metadata/part_size")
+            .or_else(|| data.get("part_size"))
+            .and_then(Value::as_u64)
+            .unwrap_or(4 * 1024 * 1024);
+
+        Ok(UploadPreResponse {
+            task_id: data
+                .get("task_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            upload_id: data
+                .get("upload_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            bucket: data
+                .get("bucket")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            obj_key: data
+                .get("obj_key")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            auth_info: data
+                .get("auth_info")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            callback_json,
+            part_size: part_size.max(1024),
+            finish,
+            fid,
+        })
+    }
+
+    /// Submits ciphertext MD5 and SHA1 hashes (`POST /file/update/hash`).
+    pub async fn upload_update_hash(
+        &self,
+        task_id: &str,
+        md5_hex: &str,
+        sha1_hex: &str,
+    ) -> Result<UploadHashResponse, QuarkClientError> {
+        let url = format!(
+            "{}/1/clouddrive/file/update/hash?pr=ucpro&fr=pc",
+            self.endpoints.drive_pc_base
+        );
+        let payload = json!({
+            "task_id": task_id,
+            "md5": md5_hex,
+            "sha1": sha1_hex,
+        });
+        let body = self.post_json(&url, &payload).await?;
+        check_drive_status(&body)?;
+        let data = body.get("data").unwrap_or(&Value::Null);
+        Ok(UploadHashResponse {
+            finish: data.get("finish").and_then(Value::as_bool).unwrap_or(false),
+            fid: data.get("fid").and_then(Value::as_str).map(str::to_owned),
+        })
+    }
+
+    /// Requests an OSS Authorization signature (`POST /file/upload/auth`).
+    pub async fn upload_auth(
+        &self,
+        task_id: &str,
+        auth_info: &str,
+        auth_meta: &str,
+    ) -> Result<String, QuarkClientError> {
+        let url = format!(
+            "{}/1/clouddrive/file/upload/auth?pr=ucpro&fr=pc",
+            self.endpoints.drive_pc_base
+        );
+        let payload = json!({
+            "task_id": task_id,
+            "auth_info": auth_info,
+            "auth_meta": auth_meta,
+        });
+        let body = self.post_json(&url, &payload).await?;
+        check_drive_status(&body)?;
+        body.pointer("/data/auth_key")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| QuarkClientError::InvalidResponse("missing OSS auth_key".to_owned()))
+    }
+
+    /// Uploads a single ciphertext multipart chunk to Alibaba OSS.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn oss_put_part(
+        &self,
+        bucket: &str,
+        obj_key: &str,
+        part_number: u32,
+        upload_id: &str,
+        date_rfc1123: &str,
+        authorization: &str,
+        hash_ctx: Option<&str>,
+        data: Vec<u8>,
+    ) -> Result<OssPartResult, QuarkClientError> {
+        let url = format!(
+            "{}?partNumber={part_number}&uploadId={}",
+            self.oss_object_url(bucket, obj_key),
+            urlencoding_minimal(upload_id)
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(USER_AGENT, HeaderValue::from_static(PC_USER_AGENT));
+        headers.insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("application/octet-stream"),
+        );
+        if let Ok(hv) = HeaderValue::from_str(date_rfc1123) {
+            headers.insert("x-oss-date", hv);
+        }
+        if let Ok(hv) = HeaderValue::from_str(authorization) {
+            headers.insert(AUTHORIZATION, hv);
+        }
+        if let Some(ctx) = hash_ctx.filter(|s| !s.is_empty()) {
+            if let Ok(hv) = HeaderValue::from_str(ctx) {
+                headers.insert("x-oss-hash-ctx", hv);
+            }
+        }
+
+        let resp = self
+            .http
+            .put(&url)
+            .headers(headers)
+            .body(data)
+            .send()
+            .await?;
+        let status = resp.status();
+        let resp_headers = resp.headers().clone();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            if status.as_u16() == 401 || status.as_u16() == 403 {
+                return Err(QuarkClientError::Unauthorized);
+            }
+            return Err(QuarkClientError::Api {
+                code: i64::from(status.as_u16()),
+                message: truncate_body(&text),
+            });
+        }
+
+        let etag = resp_headers
+            .get(reqwest::header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                QuarkClientError::InvalidResponse("missing OSS ETag header".to_owned())
+            })?;
+        let next_hash_ctx = resp_headers
+            .get("x-oss-hash-ctx")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+
+        Ok(OssPartResult {
+            etag,
+            next_hash_ctx,
+        })
+    }
+
+    /// Commits a multipart upload via OSS `CompleteMultipartUpload` XML (accepts HTTP 200 or 203).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn oss_complete_multipart(
+        &self,
+        bucket: &str,
+        obj_key: &str,
+        upload_id: &str,
+        date_rfc1123: &str,
+        authorization: &str,
+        content_md5_b64: &str,
+        callback_b64: &str,
+        xml_body: String,
+    ) -> Result<(), QuarkClientError> {
+        let url = format!(
+            "{}?uploadId={}",
+            self.oss_object_url(bucket, obj_key),
+            urlencoding_minimal(upload_id)
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(USER_AGENT, HeaderValue::from_static(PC_USER_AGENT));
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/xml"));
+        if let Ok(hv) = HeaderValue::from_str(content_md5_b64) {
+            headers.insert("content-md5", hv);
+        }
+        if let Ok(hv) = HeaderValue::from_str(date_rfc1123) {
+            headers.insert("x-oss-date", hv);
+        }
+        if let Ok(hv) = HeaderValue::from_str(authorization) {
+            headers.insert(AUTHORIZATION, hv);
+        }
+        if !callback_b64.is_empty() {
+            if let Ok(hv) = HeaderValue::from_str(callback_b64) {
+                headers.insert("x-oss-callback", hv);
+            }
+        }
+
+        let resp = self
+            .http
+            .post(&url)
+            .headers(headers)
+            .body(xml_body)
+            .send()
+            .await?;
+        let status = resp.status();
+        if status.as_u16() == 200 || status.as_u16() == 203 {
+            return Ok(());
+        }
+        let text = resp.text().await.unwrap_or_default();
+        if status.as_u16() == 401 || status.as_u16() == 403 {
+            return Err(QuarkClientError::Unauthorized);
+        }
+        Err(QuarkClientError::Api {
+            code: i64::from(status.as_u16()),
+            message: truncate_body(&text),
+        })
+    }
+
+    /// Finalizes a Quark Drive upload task (`POST /file/upload/finish`).
+    pub async fn upload_finish(
+        &self,
+        task_id: &str,
+        obj_key: &str,
+    ) -> Result<String, QuarkClientError> {
+        let url = format!(
+            "{}/1/clouddrive/file/upload/finish?pr=ucpro&fr=pc",
+            self.endpoints.drive_pc_base
+        );
+        let payload = json!({
+            "task_id": task_id,
+            "obj_key": obj_key,
+        });
+        let body = self.post_json(&url, &payload).await?;
+        check_drive_status(&body)?;
+        body.pointer("/data/fid")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                QuarkClientError::InvalidResponse("missing fid from upload finish".to_owned())
+            })
     }
 }
 

@@ -31,9 +31,13 @@ aes = "0.8"
 crypto_secretbox = "0.1"
 data-encoding = "2"
 getrandom = "0.2"
+httpdate = "1"
+md-5 = "0.10"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 scrypt = { version = "0.11", default-features = false }
+sha1 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "fs", "net", "signal"] }
+tokio-util = { version = "0.7", features = ["rt"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "cookies", "json", "stream", "gzip"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
 rusqlite = { version = "0.32", features = ["bundled"] }

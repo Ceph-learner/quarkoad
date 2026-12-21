@@ -8,8 +8,8 @@ pub mod session;
 pub use client::{CookieUpdateHook, QuarkClient, QuarkEndpoints};
 pub use error::QuarkClientError;
 pub use models::{
-    AccountInfo, DecryptedEntry, DownloadLink, FileListPage, MemberInfo, QrLoginSession,
-    QrPollStatus, RemoteItem,
+    AccountInfo, DecryptedEntry, DownloadLink, FileListPage, MemberInfo, OssPartResult,
+    QrLoginSession, QrPollStatus, RemoteItem, UploadHashResponse, UploadPreResponse,
 };
 pub use session::{redact_secret, CookieMap};
 

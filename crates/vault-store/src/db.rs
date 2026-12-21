@@ -233,8 +233,10 @@ impl VaultDatabase {
     }
 
     pub fn upsert_upload_task(&self, task: &UploadTaskRecord) -> Result<(), VaultStoreError> {
+        // Use ON CONFLICT DO UPDATE (never INSERT OR REPLACE) so foreign-key ON DELETE CASCADE
+        // does not wipe persisted `upload_parts` ETags when task progress updates.
         self.conn.execute(
-            "INSERT OR REPLACE INTO upload_tasks (
+            "INSERT INTO upload_tasks (
                 id, local_path, remote_parent_fid, remote_encrypted_name, display_name,
                 plaintext_size, ciphertext_size, initial_nonce_hex,
                 task_id, upload_id, bucket, obj_key, auth_info, callback_json,
@@ -244,7 +246,26 @@ impl VaultDatabase {
                 ?6, ?7, ?8,
                 ?9, ?10, ?11, ?12, ?13, ?14,
                 ?15, ?16, ?17, ?18, ?19, ?20
-             );",
+             )
+             ON CONFLICT(id) DO UPDATE SET
+                local_path = excluded.local_path,
+                remote_parent_fid = excluded.remote_parent_fid,
+                remote_encrypted_name = excluded.remote_encrypted_name,
+                display_name = excluded.display_name,
+                plaintext_size = excluded.plaintext_size,
+                ciphertext_size = excluded.ciphertext_size,
+                initial_nonce_hex = excluded.initial_nonce_hex,
+                task_id = excluded.task_id,
+                upload_id = excluded.upload_id,
+                bucket = excluded.bucket,
+                obj_key = excluded.obj_key,
+                auth_info = excluded.auth_info,
+                callback_json = excluded.callback_json,
+                part_size = excluded.part_size,
+                state = excluded.state,
+                uploaded_bytes = excluded.uploaded_bytes,
+                error_message = excluded.error_message,
+                updated_at = excluded.updated_at;",
             params![
                 task.id,
                 task.local_path,

@@ -89,6 +89,37 @@ pub struct DownloadLink {
     pub fetched_at_epoch_secs: u64,
 }
 
+/// Response payload from `POST /1/clouddrive/file/upload/pre`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadPreResponse {
+    pub task_id: String,
+    pub upload_id: String,
+    pub bucket: String,
+    pub obj_key: String,
+    pub auth_info: String,
+    pub callback_json: String,
+    pub part_size: u64,
+    pub finish: bool,
+    pub fid: Option<String>,
+}
+
+/// Response payload from `POST /1/clouddrive/file/update/hash`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadHashResponse {
+    pub finish: bool,
+    pub fid: Option<String>,
+}
+
+/// Response payload from OSS part PUT.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OssPartResult {
+    pub etag: String,
+    pub next_hash_ctx: Option<String>,
+}
+
 /// Parses an optional JSON integer that might arrive as number, float, string, or null.
 pub(crate) fn deserialize_opt_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
 where

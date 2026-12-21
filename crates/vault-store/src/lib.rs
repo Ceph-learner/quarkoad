@@ -96,6 +96,18 @@ mod tests {
                 byte_len: 512,
             })
             .expect("save part");
+            // Re-upserting the task must NOT cascade-delete saved upload_parts.
+            let mut updated_task = task.clone();
+            updated_task.uploaded_bytes = 512;
+            updated_task.updated_at = 25;
+            db.upsert_upload_task(&updated_task)
+                .expect("upsert must preserve parts");
+            assert_eq!(
+                db.list_upload_parts("task-1")
+                    .expect("parts preserved")
+                    .len(),
+                1
+            );
             db.update_upload_task_state("task-1", "paused", 512, None, 30)
                 .expect("update state");
             db.save_playback_progress(&PlaybackProgress {

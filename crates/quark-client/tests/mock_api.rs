@@ -233,6 +233,7 @@ async fn qr_login_rotation_member_fallback_browse_and_download() {
         pan_base: base.clone(),
         drive_pc_base: format!("{base}/pc"),
         drive_web_base: format!("{base}/web"),
+        oss_base_override: None,
     })
     .expect("client");
     client.set_cookie_update_hook(Arc::new(move |c| {

@@ -5,7 +5,13 @@ All notable changes to Quarkoad will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0-m0] - Unreleased
+## [0.1.0-m1] - Unreleased
+
+### Added
+- `crates/vault-crypt`: full `rclone crypt` compatible encryption engine (`scrypt` KDF, `zeroize` key material, XSalsa20-Poly1305 64 KiB chunk streaming `EncryptingReader`, O(1) `Seek` `DecryptingReader`, `ciphertext_span_for_plaintext_range`, pure-Rust AES-256-EME `base32hex`/`base64url` filename encryption, `rclone obscure`/`reveal`, `rclone.conf` and Chinese offline recovery guide export).
+- Official `rclone v1.76.1` bidirectional interoperability test suite covering `obscure`/`reveal`, `base32` & `base64`, custom/default salt, boundary file sizes (`0B`..`300KB`), nested long Chinese filenames, random seeks, raw range decryption, and tamper rejection.
+
+## [0.1.0-m0] - 2026-12-21
 
 ### Added
 - Monorepo Cargo workspace with 7 default pure-Rust crates (`vault-crypt`, `quark-client`, `vault-store`, `transfer-manager`, `stream-proxy`, `player-engine`, `dev-daemon`) and Windows-targeted `apps/desktop/src-tauri` shell.

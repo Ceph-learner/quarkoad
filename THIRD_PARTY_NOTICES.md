@@ -18,6 +18,7 @@ The following open-source projects were consulted strictly within their permissi
 | Project | License | Usage |
 | :--- | :--- | :--- |
 | [rclone/rclone](https://github.com/rclone/rclone) | MIT | `rclone crypt` byte-level format specification, `obscure` specification, and bidirectional CLI interoperability tests |
+| [rfjakob/eme](https://github.com/rfjakob/eme) | MIT | AES-256-EME wide-block cipher algorithm specification (as used by `rclone crypt`) |
 | [lich0821/QuarkPan](https://github.com/lich0821/QuarkPan) | MIT | Quark QR login, PC download endpoint, and OSS multipart upload flow reference |
 | [ihmily/QuarkPanTool](https://github.com/ihmily/QuarkPanTool) | Apache-2.0 | Auxiliary Quark Drive API protocol reference |
 | [abcdlsj/zoet](https://github.com/abcdlsj/zoet) | MIT | Tauri v2 + SolidJS 1.9 + minimal self-contained `libmpv` v2 C FFI and transparent WebView composition architectural reference |

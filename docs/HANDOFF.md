@@ -1,6 +1,14 @@
 # Handoff Guide
 
-## Current Status: M0 Complete (Tagged `v0.1.0-m0`)
+## Current Status: M1 Complete (Awaiting Review & Tag `v0.1.0-m1`)
+
+### Completed in M1
+- Implemented modular `crates/vault-crypt` (`error`, `keys`, `eme`, `filename`, `stream`, `obscure`, `recovery`):
+  - `scrypt(N=16384, r=8, p=1, dkLen=80)` with `DEFAULT_SALT` fallback and `ZeroizeOnDrop` key material.
+  - Pure-Rust AES-256-EME (matching `rfjakob/eme`, MIT) + PKCS#7 padding for `standard` filename/directory encryption (`base32hex` lowercase default with case-insensitive decode; optional `base64url`).
+  - XSalsa20-Poly1305 64 KiB chunk streaming `EncryptingReader` (~130 KiB constant memory) and O(1) `Seek` `DecryptingReader` + `ciphertext_span_for_plaintext_range` range mapper.
+  - `rclone obscure` / `reveal` and emergency recovery export (`rclone.conf` + Chinese guide).
+- Verified bidirectional interoperability against official `rclone v1.76.1` (`/home/deck/workspace/.quarkoad-build/bin/rclone`) across `base32` & `base64`, custom & default salt, sizes `0B` / `1B` / `65535B` / `65536B` / `65537B` / `300000B`, nested long Chinese paths, random seeks, raw chunk range slicing, and tamper/wrong-key rejections.
 
 ### Completed in M0
 - User-space Steam Deck cross-compile toolchain installed and verified (reusing existing `node-v22.23.5` and `pnpm-10.34.9` in `/home/deck/deck-node/apps/`).
@@ -60,6 +68,7 @@ timeout 600s pnpm --dir apps/desktop tauri build --runner cargo-xwin --target x8
 - First-time `cargo xwin cache xwin --xwin-arch x86_64` takes ~19 minutes on Steam Deck because `cargo-xwin`'s vendored `xwin` splits solid LZX `.cab` payloads into 1 MiB parallel chunks, causing CPU-bound re-decompression while non-interactive output stays at `Downloading MSVC CRT...`. It is NOT hung and caches permanently in `/home/deck/workspace/.quarkoad-build/xwin/xwin/`.
 - `lld-link` emits harmless `LNK4099` warnings for missing `libcmt.amd64.pdb` / `libvcruntime.amd64.pdb` because `xwin` skips debug PDBs by default.
 
-### Next Steps (Milestone M1)
-- Implement `crates/vault-crypt`: `scrypt`, XSalsa20-Poly1305 chunked streaming encrypt/decrypt with O(1) seek, 24B LE nonce carry increment, AES-256-EME filename encryption (`base32hex` & `base64url`), `rclone obscure` / `reveal`, and `rclone.conf` export.
-- Run bidirectional interoperability tests against the installed `rclone v1.76.1` binary in `/home/deck/workspace/.quarkoad-build/bin/rclone`.
+### Next Steps (Milestone M2)
+- Implement `crates/vault-store` (SQLite WAL metadata + upload resume schema + Windows DPAPI `keyring` backend under `cfg(windows)`).
+- Implement `crates/quark-client` (QR login SVG generation, `getServiceTicketByQrcodeToken` polling, cookie rotation `__puus`, SVIP/quota query, `/VaultEnc` directory browsing) with Mock HTTP unit tests.
+- Add `apps/desktop` login modal & WebView `cookies_for_url` fallback + library browser UI.

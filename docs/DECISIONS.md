@@ -28,3 +28,14 @@
 - **Context**: Exporting `sty-dark-glass-tech` and `sty-lenso-glass` from `ui-vault` generates two CSS files with distinct variable namespaces (`--color-bg` / `--color-text` vs `--color-background-primary` / `--color-label-primary`), and both contain `:root` rules.
 - **Decision**: Keep both exported CSS files verbatim (never hand-edit generated files) and import them in `apps/desktop/src/styles/base.css`, bridging `sty-lenso-glass` variables onto the shared semantic `--color-*` roles inside `[data-theme="light"]`.
 - **Consequences**: Clean upstream re-exports, strict token usage with zero hardcoded colors in UI components, and full `prefers-reduced-motion` support.
+
+## ADR-004: `crates/vault-crypt` Pure-Rust Crates & ASCII-Hex Random Salt
+
+- **Status**: Accepted (M1)
+- **Context**: `rclone-crypt` 0.1.5 is unmaintained and lacks streaming `Read + Seek`, and `rclone`'s `obscure` / `rclone.conf` stores `password2` (salt) as a UTF-8 string. `scrypt 0.11` validates `Params::len` to `10..=64` (for PHC string formatting) while `scrypt::scrypt()` derives exactly `output.len()` (80) bytes.
+- **Decision**:
+  - Implement `vault-crypt` using audited pure-Rust permissive crates (`aes 0.8`, `crypto_secretbox 0.1`, `scrypt 0.11`, `data-encoding 2`, `getrandom 0.2`, `zeroize 1`), implementing AES-256-EME (matching `rfjakob/eme` MIT) and AES-256-CTR (`rclone obscure`) directly on `aes::Aes256` to keep dependencies minimal and strictly within `deny.toml`'s 10-license whitelist.
+  - Pass `Params::RECOMMENDED_LEN` (32) to `scrypt::Params::new(14, 8, 1, ...)` and supply an 80-byte zeroize-on-drop buffer to `scrypt::scrypt()`.
+  - Generate random salts as 32 CSPRNG bytes encoded into 64 lowercase ASCII hex characters (256-bit entropy) so `password2` survives `rclone obscure` and `rclone.conf` UTF-8 round-trips losslessly.
+  - Base32hex filename decoding accepts both lowercase and uppercase (`Translate`) while always emitting lowercase unpadded `0-9a-v` for Windows case-insensitive filesystem safety.
+- **Consequences**: Verified 100% byte-for-byte bidirectional compatibility with official `rclone v1.76.1` across both `base32` and `base64` modes, with and without custom salt.

@@ -47,6 +47,42 @@ impl StreamProxyConfig {
     }
 }
 
+/// Returns the decryption plaintext chunk size used by the streaming gateway.
+pub fn chunk_bytes() -> usize {
+    vault_crypt::CHUNK_DATA_SIZE
+}
+
+/// Builds a minimal stub router for the loopback gateway (M0 placeholder).
+pub fn build_stub_router() -> axum::Router {
+    axum::Router::new()
+}
+
+/// Loopback decrypting HTTP Range proxy handle (M0 configuration stub).
+pub struct StreamProxy {
+    config: StreamProxyConfig,
+    client: quark_client::QuarkClient,
+}
+
+impl StreamProxy {
+    /// Creates a new proxy handle after enforcing loopback-only binding.
+    pub fn new(
+        config: StreamProxyConfig,
+        client: quark_client::QuarkClient,
+    ) -> Result<Self, StreamProxyError> {
+        config.validate()?;
+        tracing::debug!(bind = %config.bind_addr, "stream proxy configured");
+        Ok(Self { config, client })
+    }
+
+    pub fn config(&self) -> &StreamProxyConfig {
+        &self.config
+    }
+
+    pub fn client(&self) -> &quark_client::QuarkClient {
+        &self.client
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,5 +97,15 @@ mod tests {
             ..Default::default()
         };
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn proxy_stub_wires_dependencies_cleanly() {
+        let client = quark_client::QuarkClient::new().expect("client");
+        let proxy = StreamProxy::new(StreamProxyConfig::default(), client).expect("proxy");
+        assert_eq!(chunk_bytes(), 65_536);
+        assert!(proxy.config().validate().is_ok());
+        let _ = proxy.client();
+        let _router = build_stub_router();
     }
 }

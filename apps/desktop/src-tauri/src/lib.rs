@@ -1,4 +1,3 @@
-use player_engine::PlayerBackendStatus;
 use serde::Serialize;
 
 /// Basic application and backend status payload exposed to the SolidJS shell.
@@ -10,18 +9,21 @@ pub struct AppInfo {
     pub os: &'static str,
     pub arch: &'static str,
     pub crypt_chunk_bytes: usize,
+    pub store_ready: bool,
     pub player_backend: &'static str,
 }
 
 #[tauri::command]
 fn get_app_info() -> AppInfo {
+    let store_ready = vault_store::VaultDatabase::open_in_memory().is_ok();
     AppInfo {
         name: "Quarkoad",
         version: env!("CARGO_PKG_VERSION"),
         os: std::env::consts::OS,
         arch: std::env::consts::ARCH,
         crypt_chunk_bytes: vault_crypt::CHUNK_DATA_SIZE,
-        player_backend: PlayerBackendStatus::NotInitialized.as_str(),
+        store_ready,
+        player_backend: player_engine::probe_default_status().as_str(),
     }
 }
 

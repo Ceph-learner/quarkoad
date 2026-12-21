@@ -38,16 +38,19 @@ impl PlayerBackendStatus {
     }
 }
 
+/// Returns the initial backend status without loading `libmpv-2.dll` (M0 stub).
+pub fn probe_default_status() -> PlayerBackendStatus {
+    tracing::debug!(dll = LIBMPV_DLL_NAME, "player backend probe (M0 stub)");
+    PlayerBackendStatus::NotInitialized
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn backend_status_labels_are_stable() {
-        assert_eq!(
-            PlayerBackendStatus::NotInitialized.as_str(),
-            "not_initialized"
-        );
+        assert_eq!(probe_default_status().as_str(), "not_initialized");
         assert_eq!(
             PlayerBackendStatus::MissingLibrary.as_str(),
             "missing_library"

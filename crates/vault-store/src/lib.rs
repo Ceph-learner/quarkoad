@@ -73,6 +73,7 @@ impl VaultDatabase {
                 value TEXT NOT NULL
             );",
         )?;
+        tracing::debug!("opened in-memory vault database");
         Ok(Self { conn })
     }
 

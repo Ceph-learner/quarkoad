@@ -2479,10 +2479,8 @@ version = "0.1.0"
 dependencies = [
  "player-engine",
  "serde",
- "serde_json",
  "tauri",
  "tauri-build",
- "tracing",
  "vault-crypt",
  "vault-store",
 ]

@@ -1,6 +1,6 @@
 # Handoff Guide
 
-## Current Status: M0 Complete (Awaiting Review & Tag `v0.1.0-m0`)
+## Current Status: M0 Complete (Tagged `v0.1.0-m0`)
 
 ### Completed in M0
 - User-space Steam Deck cross-compile toolchain installed and verified (reusing existing `node-v22.23.5` and `pnpm-10.34.9` in `/home/deck/deck-node/apps/`).
@@ -12,7 +12,7 @@
 - Original geometric Quarkoad icons (`icon.svg`, `32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.ico`).
 - First cross-compiled Windows empty-shell `quarkoad.exe` built via `cargo-xwin`:
   - Path: `/home/deck/workspace/.quarkoad-build/target/x86_64-pc-windows-msvc/release/quarkoad.exe`
-  - Size: `8.2M` (release, unstripped/default profile)
+  - Size: `9.8M` (release, unstripped/default profile, with `rusqlite` bundled linked)
   - Header check: `PE32+` (`machine=0x8664`, `opt_magic=0x020b`)
 
 ### Verification Boundaries (Honest Status)
@@ -30,7 +30,8 @@
 ### Toolchain Locations & Rollback
 - Shared reusable tools: `~/.rustup`, `~/.cargo` (incl. `cargo-deny`), `/home/deck/deck-node/apps/zig-0.17.1`.
 - Reused pre-existing tools: `/home/deck/deck-node/apps/node-v22.23.5-linux-x64`, `/home/deck/deck-node/apps/pnpm-10.34.9`.
-- Project-isolated directory: `/home/deck/workspace/.quarkoad-build/` (`bin/`, `tools/llvm-23.1.8/`, `xwin/`, `target/`, `tmp/`, `zig-cache/`, `zig-local-cache/`, `npm-cache/`, `pnpm-store/`, `ui-vault/`).
+- Project-isolated directory: `/home/deck/workspace/.quarkoad-build/` (~15 GB total: `tools/llvm-23.1.8/` ~12 GB, `target/` ~2.2 GB, `xwin/` ~616 MB after auto-cleanup of unpack temp files, `bin/` ~90 MB, `pnpm-store/` ~88 MB, `zig-cache/` ~61 MB, `zig-local-cache/` ~46 MB, `ui-vault/` ~42 MB, `tmp/` ~5.4 MB).
+- Verified shared tool sizes: `zig-0.17.1` ~412 MB, `~/.rustup` ~742 MB, `~/.cargo` ~960 MB (`/home` has ~132 GiB free).
 
 Rollback project-isolated artifacts only:
 ```bash

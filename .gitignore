@@ -1,0 +1,52 @@
+# Rust / Cargo
+target/
+**/target/
+Cargo.lock.bak
+
+# Frontend / Node / Tauri
+node_modules/
+**/node_modules/
+dist/
+apps/desktop/dist/
+apps/desktop/src-tauri/gen/
+
+# Build & local runtime outputs
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.dll
+*.exe
+*.msi
+*.7z
+*.zip
+*.tar.gz
+*.tar.xz
+*.tar.zst
+
+# Secrets, credentials, and local configs
+.env
+.env.*
+*cookie*
+*secret*
+*rclone.conf
+*.pem
+*.key
+
+# Local media & test fixtures
+*.mp4
+*.mkv
+*.mov
+*.avi
+*.webm
+*.flv
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/

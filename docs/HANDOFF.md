@@ -1,6 +1,6 @@
 # Handoff Guide
 
-## Current Status: M5 Complete (Awaiting Review & Tag `v0.1.0-m5`)
+## Current Status: M5 Complete (Tagged v0.1.0-m5)
 
 ### Completed in M5
 - Implemented `crates/player-engine` (`error`, `models`, `ffi`, `win32`, `player`, `lib`): minimal self-contained `libmpv` v2 C FFI via `libloading` (zero `bindgen`/`libclang`, cross-checked against extracted LGPL `include/mpv/client.h` v2.7), Win32 child `HWND` positioned at `HWND_BOTTOM`, `WDA_EXCLUDEFROMCAPTURE` anti-capture, DLL discovery, track-list parsing, throttled ~12.5 Hz event loop, and external player handoff.

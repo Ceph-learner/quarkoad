@@ -38,7 +38,7 @@ pub struct AppInfo {
     pub arch: &'static str,
     pub crypt_chunk_bytes: usize,
     pub store_ready: bool,
-    pub player_backend: &'static str,
+    pub player_backend: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -80,7 +80,7 @@ pub fn get_app_info(state: State<'_, AppState>) -> AppInfo {
         arch: std::env::consts::ARCH,
         crypt_chunk_bytes: vault_crypt::CHUNK_DATA_SIZE,
         store_ready,
-        player_backend: player_engine::probe_default_status().as_str(),
+        player_backend: state.player.runtime_info().status,
     }
 }
 

@@ -4,7 +4,7 @@
 //! user-replaceable. Struct layouts and enum constants match `include/mpv/client.h` (API v2.x).
 //! Design inspired by `abcdlsj/zoet` (MIT).
 
-use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
+use std::ffi::{c_char, c_double, c_int, c_ulong, c_void, CStr, CString};
 use std::path::Path;
 use std::ptr;
 use std::sync::Arc;
@@ -48,7 +48,7 @@ pub struct MpvEventProperty {
     pub data: *mut c_void,
 }
 
-type FnClientApiVersion = unsafe extern "C" fn() -> u64;
+type FnClientApiVersion = unsafe extern "C" fn() -> c_ulong;
 type FnCreate = unsafe extern "C" fn() -> *mut MpvHandle;
 type FnInitialize = unsafe extern "C" fn(*mut MpvHandle) -> c_int;
 type FnTerminateDestroy = unsafe extern "C" fn(*mut MpvHandle);

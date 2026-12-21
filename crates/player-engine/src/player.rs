@@ -245,11 +245,11 @@ impl MpvController {
         let _ = instance.set_property_string("ab-loop-a", "no");
         let _ = instance.set_property_string("ab-loop-b", "no");
         if let Some(pos) = resume_secs.filter(|p| *p >= 5.0) {
-            let start_opt = format!("start={pos:.1}");
-            instance.command(&["loadfile", stream_url, "replace", "-1", &start_opt])?;
+            let _ = instance.set_property_string("start", &format!("+{pos:.1}"));
         } else {
-            instance.command(&["loadfile", stream_url, "replace"])?;
+            let _ = instance.set_property_string("start", "none");
         }
+        instance.command(&["loadfile", stream_url, "replace"])?;
         let _ = instance.set_property_flag("pause", false);
         emit_state(&self.callback, &self.state);
         Ok(())
@@ -471,6 +471,7 @@ fn run_event_loop(
         match event.event_id {
             MPV_EVENT_SHUTDOWN => break,
             MPV_EVENT_FILE_LOADED => {
+                let _ = instance.set_property_string("start", "none");
                 if let Ok(mut st) = state.lock() {
                     st.buffering = false;
                     st.eof_reached = false;

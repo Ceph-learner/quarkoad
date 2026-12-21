@@ -1,8 +1,11 @@
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use quark_client::{AccountInfo, CookieMap, DecryptedEntry, MemberInfo, QrPollStatus};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use transfer_manager::{TransferTaskView, VerifyMode};
 use url::Url;
 use vault_crypt::VaultCipher;
 use vault_store::{VaultProfile, KEY_QUARK_COOKIE, KEY_VAULT_PASSWORD, KEY_VAULT_SALT};
@@ -376,4 +379,111 @@ pub async fn create_vault_folder(
         .create_dir(&pdir_fid, &encrypted)
         .await
         .map_err(|e| format!("创建远程加密文件夹失败：{e}"))
+}
+
+#[tauri::command]
+pub fn list_upload_tasks(state: State<'_, AppState>) -> Result<Vec<TransferTaskView>, String> {
+    state
+        .transfers
+        .list_tasks()
+        .map_err(|e| format!("读取传输队列失败：{e}"))
+}
+
+#[tauri::command]
+pub fn enqueue_uploads(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+    remote_parent_fid: String,
+    verify_mode: Option<VerifyMode>,
+) -> Result<Vec<TransferTaskView>, String> {
+    if !state.client.is_logged_in() {
+        return Err("尚未登录夸克网盘".to_owned());
+    }
+    let vault = state
+        .active_vault()
+        .ok_or_else(|| "尚未设置或解锁加密保险库".to_owned())?;
+    let target_fid = if remote_parent_fid.trim().is_empty() {
+        vault.profile.vault_root_fid.clone()
+    } else {
+        remote_parent_fid
+    };
+    let mode = verify_mode.unwrap_or_default();
+
+    let mut created = Vec::new();
+    for raw_path in paths {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let rec = state
+            .transfers
+            .enqueue_file(&PathBuf::from(trimmed), &target_fid, &vault.cipher)
+            .map_err(|e| format!("加入上传队列失败（{trimmed}）：{e}"))?;
+        let task_id = rec.id.clone();
+        created.push(TransferTaskView::from_record(rec, 0));
+
+        let manager = state.transfers.clone();
+        let cipher = vault.cipher.clone();
+        let app_handle = app.clone();
+        tokio::spawn(async move {
+            let cb_app = app_handle.clone();
+            let cb = Arc::new(move |view: TransferTaskView| {
+                let _ = cb_app.emit_to("main", "transfer-updated", view);
+            });
+            let _ = manager.run_task(&task_id, cipher, mode, Some(cb)).await;
+        });
+    }
+    Ok(created)
+}
+
+#[tauri::command]
+pub fn pause_upload_task(state: State<'_, AppState>, task_id: String) -> Result<(), String> {
+    state
+        .transfers
+        .pause_task(&task_id)
+        .map_err(|e| format!("暂停任务失败：{e}"))
+}
+
+#[tauri::command]
+pub fn resume_upload_task(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+    verify_mode: Option<VerifyMode>,
+) -> Result<(), String> {
+    if !state.client.is_logged_in() {
+        return Err("尚未登录夸克网盘".to_owned());
+    }
+    let vault = state
+        .active_vault()
+        .ok_or_else(|| "尚未设置或解锁加密保险库".to_owned())?;
+    let manager = state.transfers.clone();
+    let cipher = vault.cipher;
+    let mode = verify_mode.unwrap_or_default();
+    let app_handle = app.clone();
+    tokio::spawn(async move {
+        let cb_app = app_handle.clone();
+        let cb = Arc::new(move |view: TransferTaskView| {
+            let _ = cb_app.emit_to("main", "transfer-updated", view);
+        });
+        let _ = manager.run_task(&task_id, cipher, mode, Some(cb)).await;
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn remove_upload_task(state: State<'_, AppState>, task_id: String) -> Result<(), String> {
+    state
+        .transfers
+        .remove_task(&task_id)
+        .map_err(|e| format!("移除任务失败：{e}"))
+}
+
+#[tauri::command]
+pub fn clear_completed_uploads(state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .transfers
+        .clear_completed()
+        .map_err(|e| format!("清理已完成记录失败：{e}"))
 }

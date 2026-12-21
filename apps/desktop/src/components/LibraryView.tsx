@@ -18,6 +18,7 @@ interface LibraryViewProps {
   onOpenLogin: () => void;
   onOpenVaultSetup: () => void;
   onLogout: () => void;
+  onUploadToFolder: (fid: string, label: string) => void;
 }
 
 export default function LibraryView(props: LibraryViewProps) {
@@ -185,6 +186,17 @@ export default function LibraryView(props: LibraryViewProps) {
           </nav>
 
           <div class="toolbar-actions">
+            <button
+              type="button"
+              class="btn-primary"
+              onClick={() => {
+                const list = crumbs();
+                const cur = list[list.length - 1];
+                if (cur) props.onUploadToFolder(cur.fid, cur.label);
+              }}
+            >
+              上传到当前目录
+            </button>
             <button
               type="button"
               class="btn-secondary"

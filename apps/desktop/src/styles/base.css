@@ -580,6 +580,52 @@ html.player-transparent {
   font-size: var(--font-size-sm);
 }
 
+.dropzone {
+  gap: var(--space-3);
+  border-style: dashed;
+  border-color: var(--color-border-strong);
+}
+
+.dropzone h3 {
+  margin: 0;
+  color: var(--color-text-strong);
+  font-size: var(--font-size-lg);
+}
+
+.dropzone-active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-subtle);
+}
+
+.dropzone-form {
+  width: 100%;
+}
+
+.queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.queue-row {
+  gap: var(--space-2);
+}
+
+.queue-row-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.queue-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

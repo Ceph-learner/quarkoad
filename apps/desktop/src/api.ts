@@ -128,6 +128,65 @@ export function createVaultFolder(pdirFid: string, plainName: string): Promise<s
   return invoke<string>("create_vault_folder", { pdirFid, plainName });
 }
 
+export type VerifyMode = "none" | "sampleHeaderAndTail" | "full";
+
+export interface TransferTaskView {
+  id: string;
+  localPath: string;
+  remoteParentFid: string;
+  displayName: string;
+  plaintextSize: number;
+  ciphertextSize: number;
+  uploadedBytes: number;
+  state: string;
+  progressPercent: number;
+  speedBytesPerSec: number;
+  errorMessage?: string | null;
+  updatedAt: number;
+}
+
+export function listUploadTasks(): Promise<TransferTaskView[]> {
+  return invoke<TransferTaskView[]>("list_upload_tasks");
+}
+
+export function enqueueUploads(
+  paths: string[],
+  remoteParentFid: string,
+  verifyMode: VerifyMode,
+): Promise<TransferTaskView[]> {
+  return invoke<TransferTaskView[]>("enqueue_uploads", {
+    paths,
+    remoteParentFid,
+    verifyMode,
+  });
+}
+
+export function pauseUploadTask(taskId: string): Promise<void> {
+  return invoke<void>("pause_upload_task", { taskId });
+}
+
+export function resumeUploadTask(taskId: string, verifyMode: VerifyMode): Promise<void> {
+  return invoke<void>("resume_upload_task", { taskId, verifyMode });
+}
+
+export function removeUploadTask(taskId: string): Promise<void> {
+  return invoke<void>("remove_upload_task", { taskId });
+}
+
+export function clearCompletedUploads(): Promise<void> {
+  return invoke<void>("clear_completed_uploads");
+}
+
+export async function onTransferUpdated(
+  handler: (task: TransferTaskView) => void,
+): Promise<UnlistenFn | null> {
+  try {
+    return await listen<TransferTaskView>("transfer-updated", (event) => handler(event.payload));
+  } catch {
+    return null;
+  }
+}
+
 export async function onQuarkLoginSuccess(handler: () => void): Promise<UnlistenFn | null> {
   try {
     return await listen("quark-login-success", handler);

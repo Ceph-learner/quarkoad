@@ -24,6 +24,7 @@ serde = { workspace = true }
 tauri = { version = "2", features = [] }
 tokio = { workspace = true }
 tracing = { workspace = true }
+transfer-manager = { path = "../../../crates/transfer-manager" }
 url = { workspace = true }
 vault-crypt = { path = "../../../crates/vault-crypt" }
 vault-store = { path = "../../../crates/vault-store" }

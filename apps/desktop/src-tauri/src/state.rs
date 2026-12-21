@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use quark_client::QuarkClient;
+use transfer_manager::TransferManager;
 use vault_crypt::{FilenameEncoding, VaultCipher};
 use vault_store::{
     default_credential_store, CredentialStore, VaultDatabase, VaultProfile, KEY_QUARK_COOKIE,
@@ -19,7 +20,8 @@ pub struct UnlockedVault {
 pub struct AppState {
     pub client: QuarkClient,
     pub credentials: Arc<dyn CredentialStore>,
-    pub db: Mutex<VaultDatabase>,
+    pub db: Arc<Mutex<VaultDatabase>>,
+    pub transfers: TransferManager,
     pub vault: RwLock<Option<UnlockedVault>>,
 }
 
@@ -45,11 +47,14 @@ impl AppState {
 
         // Auto-unlock vault if non-secret metadata and password are both present.
         let initial_vault = load_initial_vault(&db, credentials.as_ref());
+        let db = Arc::new(Mutex::new(db));
+        let transfers = TransferManager::new(client.clone(), db.clone());
 
         Self {
             client,
             credentials,
-            db: Mutex::new(db),
+            db,
+            transfers,
             vault: RwLock::new(initial_vault),
         }
     }

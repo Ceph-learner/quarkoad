@@ -29,6 +29,12 @@ pub fn run() {
             commands::setup_or_unlock_vault,
             commands::list_vault_dir,
             commands::create_vault_folder,
+            commands::list_upload_tasks,
+            commands::enqueue_uploads,
+            commands::pause_upload_task,
+            commands::resume_upload_task,
+            commands::remove_upload_task,
+            commands::clear_completed_uploads,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Quarkoad desktop application");

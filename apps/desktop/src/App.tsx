@@ -9,6 +9,7 @@ import {
 } from "./api";
 import LibraryView from "./components/LibraryView";
 import LoginDialog from "./components/LoginDialog";
+import TransfersView from "./components/TransfersView";
 import VaultSetupDialog from "./components/VaultSetupDialog";
 
 type TabId = "library" | "transfers" | "about";
@@ -25,8 +26,8 @@ const INITIAL_AUTH: AuthStatusPayload = {
 const ROADMAP = [
   { id: "M0", title: "工程脚手架与交叉编译", status: "已完成" },
   { id: "M1", title: "rclone crypt 兼容加密引擎", status: "已完成" },
-  { id: "M2", title: "扫码登录与解密目录浏览", status: "当前里程碑" },
-  { id: "M3", title: "零临时盘流式加密上传", status: "待开发" },
+  { id: "M2", title: "扫码登录与解密目录浏览", status: "已完成" },
+  { id: "M3", title: "零临时盘流式加密上传", status: "当前里程碑" },
   { id: "M4", title: "回环解密网关与密文缓存", status: "待开发" },
   { id: "M5", title: "动态 LGPL libmpv 播放器", status: "待开发" },
   { id: "M6", title: "恢复包导出与便携打包", status: "待开发" },
@@ -39,6 +40,8 @@ export default function App() {
   const [auth, setAuth] = createSignal<AuthStatusPayload>(INITIAL_AUTH);
   const [showLogin, setShowLogin] = createSignal(false);
   const [showVaultSetup, setShowVaultSetup] = createSignal(false);
+  const [uploadTargetFid, setUploadTargetFid] = createSignal("");
+  const [uploadTargetLabel, setUploadTargetLabel] = createSignal("VaultEnc");
 
   const refreshAuth = async () => {
     try {
@@ -160,6 +163,11 @@ export default function App() {
             onOpenLogin={() => setShowLogin(true)}
             onOpenVaultSetup={() => setShowVaultSetup(true)}
             onLogout={() => void handleLogout()}
+            onUploadToFolder={(fid, label) => {
+              setUploadTargetFid(fid);
+              setUploadTargetLabel(label);
+              setActiveTab("transfers");
+            }}
           />
 
           <section class="card-grid" aria-label="里程碑进度">
@@ -177,12 +185,19 @@ export default function App() {
 
         <Show when={activeTab() === "transfers"}>
           <section class="hero">
-            <span class="badge">M3 计划功能</span>
+            <span class="badge">M3 流式加密传输</span>
             <h1>流式加密传输队列</h1>
             <p>
-              将在里程碑 M3 接入零临时盘分片加密上传、持久化初始 Nonce、分片 ETag 断点续传与指数退避重试。上传完成后默认不会删除本地源文件。
+              支持拖拽上传、持久化初始 Nonce、分片 ETag 断点续传与指数退避重试。上传完成后绝不自动删除本地源文件。
             </p>
           </section>
+
+          <TransfersView
+            ipcConnected={probe()?.ipcConnected ?? false}
+            auth={auth()}
+            targetFid={uploadTargetFid() || auth().vaultProfile?.vaultRootFid || ""}
+            targetLabel={uploadTargetLabel() || auth().vaultProfile?.vaultRootName || "VaultEnc"}
+          />
         </Show>
 
         <Show when={activeTab() === "about"}>

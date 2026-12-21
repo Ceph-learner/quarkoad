@@ -1,0 +1,15 @@
+[package]
+name = "transfer-manager"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+quark-client = { path = "../quark-client" }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+vault-crypt = { path = "../vault-crypt" }
+vault-store = { path = "../vault-store" }

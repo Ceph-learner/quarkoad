@@ -1,0 +1,41 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/vault-crypt",
+  "crates/quark-client",
+  "crates/transfer-manager",
+  "crates/stream-proxy",
+  "crates/player-engine",
+  "crates/vault-store",
+  "crates/dev-daemon",
+  "apps/desktop/src-tauri",
+]
+default-members = [
+  "crates/vault-crypt",
+  "crates/quark-client",
+  "crates/transfer-manager",
+  "crates/stream-proxy",
+  "crates/player-engine",
+  "crates/vault-store",
+  "crates/dev-daemon",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Ceph-learner/quarkoad"
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "fs", "net", "signal"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "cookies", "json", "stream", "gzip"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+zeroize = { version = "1", features = ["derive"] }
+libloading = "0.8"
+keyring = { version = "3", default-features = false, features = ["windows-native"] }

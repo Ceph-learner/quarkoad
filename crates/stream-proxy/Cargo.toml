@@ -1,0 +1,15 @@
+[package]
+name = "stream-proxy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+axum = { workspace = true }
+quark-client = { path = "../quark-client" }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+vault-crypt = { path = "../vault-crypt" }

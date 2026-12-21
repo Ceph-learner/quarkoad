@@ -1,0 +1,345 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::{Cursor, Read};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use axum::body::Bytes;
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use quark_client::{QuarkClient, QuarkEndpoints};
+use serde_json::{json, Value};
+use tokio::net::TcpListener;
+use transfer_manager::{RetryPolicy, TransferError, TransferManager, VerifyMode};
+use vault_crypt::{DecryptingReader, FilenameEncoding, VaultCipher};
+use vault_store::VaultDatabase;
+
+static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Default)]
+struct MockOssState {
+    expected_md5: Option<String>,
+    parts: BTreeMap<u32, Vec<u8>>,
+    put_part_numbers: Vec<u32>,
+    saw_hash_ctx_on_part2: Option<String>,
+    complete_xml: Option<String>,
+    assembled: Vec<u8>,
+    fail_part3_permanently: bool,
+    fail_part2_503_remaining: usize,
+    corrupt_cdn_byte: bool,
+    part_size: u64,
+    base_url: String,
+}
+
+async fn spawn_mock_oss(state: Arc<Mutex<MockOssState>>) -> (String, tokio::task::JoinHandle<()>) {
+    let app = Router::new()
+        .route("/pc/1/clouddrive/file/upload/pre", post(upload_pre))
+        .route("/pc/1/clouddrive/file/update/hash", post(upload_hash))
+        .route("/pc/1/clouddrive/file/upload/auth", post(upload_auth))
+        .route("/pc/1/clouddrive/file/upload/finish", post(upload_finish))
+        .route("/pc/1/clouddrive/file/download", post(file_download))
+        .route("/oss/{bucket}/{obj}", put(oss_put_part))
+        .route("/oss/{bucket}/{obj}", post(oss_complete))
+        .route("/cdn/blob", get(cdn_range))
+        .with_state(state.clone());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("local_addr");
+    let base = format!("http://{addr}");
+    state.lock().unwrap().base_url = base.clone();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (base, handle)
+}
+
+async fn upload_pre(State(state): State<Arc<Mutex<MockOssState>>>) -> Json<Value> {
+    let part_size = state.lock().unwrap().part_size;
+    Json(json!({
+        "status": 200,
+        "code": 0,
+        "data": {
+            "task_id": "srv-task-1",
+            "upload_id": "oss-uid-1",
+            "bucket": "test-bucket",
+            "obj_key": "obj1",
+            "auth_info": "auth-info-1",
+            "callback": { "callbackUrl": "https://callback.invalid" },
+            "finish": false
+        },
+        "metadata": { "part_size": part_size }
+    }))
+}
+
+async fn upload_hash(
+    State(state): State<Arc<Mutex<MockOssState>>>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    state.lock().unwrap().expected_md5 = body.get("md5").and_then(Value::as_str).map(str::to_owned);
+    Json(json!({
+        "status": 200,
+        "code": 0,
+        "data": { "finish": false }
+    }))
+}
+
+async fn upload_auth() -> Json<Value> {
+    Json(json!({
+        "status": 200,
+        "code": 0,
+        "data": { "auth_key": "OSS mocked:signature" }
+    }))
+}
+
+async fn oss_put_part(
+    State(state): State<Arc<Mutex<MockOssState>>>,
+    AxumPath((_bucket, _obj)): AxumPath<(String, String)>,
+    Query(query): Query<BTreeMap<String, String>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let part_num: u32 = query
+        .get("partNumber")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let mut st = state.lock().unwrap();
+    st.put_part_numbers.push(part_num);
+
+    if part_num == 2 {
+        st.saw_hash_ctx_on_part2 = headers
+            .get("x-oss-hash-ctx")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        if st.fail_part2_503_remaining > 0 {
+            st.fail_part2_503_remaining -= 1;
+            return (StatusCode::SERVICE_UNAVAILABLE, "transient").into_response();
+        }
+    }
+
+    if part_num == 3 && st.fail_part3_permanently {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "injected fault").into_response();
+    }
+
+    st.parts.insert(part_num, body.to_vec());
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(
+        header::ETAG,
+        format!("\"etag-part-{part_num}\"").parse().unwrap(),
+    );
+    resp_headers.insert(
+        "x-oss-hash-ctx",
+        format!("ctx-after-{part_num}").parse().unwrap(),
+    );
+    (StatusCode::OK, resp_headers, "").into_response()
+}
+
+async fn oss_complete(State(state): State<Arc<Mutex<MockOssState>>>, body: Bytes) -> Response {
+    let xml = String::from_utf8(body.to_vec()).unwrap();
+    let mut st = state.lock().unwrap();
+    st.complete_xml = Some(xml);
+    let mut assembled = Vec::new();
+    for bytes in st.parts.values() {
+        assembled.extend_from_slice(bytes);
+    }
+    st.assembled = assembled;
+    // Intentionally return HTTP 203 Non-Authoritative Information (Alibaba OSS callback behavior).
+    (StatusCode::NON_AUTHORITATIVE_INFORMATION, "<ok/>").into_response()
+}
+
+async fn upload_finish() -> Json<Value> {
+    Json(json!({
+        "status": 200,
+        "code": 0,
+        "data": { "fid": "remote-fid-1" }
+    }))
+}
+
+async fn file_download(State(state): State<Arc<Mutex<MockOssState>>>) -> Json<Value> {
+    let st = state.lock().unwrap();
+    let url = format!("{}/cdn/blob", st.base_url);
+    Json(json!({
+        "status": 200,
+        "code": 0,
+        "data": [{
+            "fid": "remote-fid-1",
+            "file_name": "enc",
+            "download_url": url,
+            "size": st.assembled.len()
+        }]
+    }))
+}
+
+async fn cdn_range(State(state): State<Arc<Mutex<MockOssState>>>, headers: HeaderMap) -> Response {
+    let st = state.lock().unwrap();
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("bytes=0-0");
+    let spec = range.strip_prefix("bytes=").unwrap_or("0-0");
+    let (s, e) = spec.split_once('-').unwrap();
+    let start: usize = s.parse().unwrap();
+    let end: usize = e.parse::<usize>().unwrap().min(st.assembled.len() - 1);
+    let mut slice = st.assembled[start..=end].to_vec();
+    if st.corrupt_cdn_byte && !slice.is_empty() {
+        slice[0] ^= 0xFF;
+    }
+    (StatusCode::PARTIAL_CONTENT, slice).into_response()
+}
+
+fn deterministic_data(len: usize) -> Vec<u8> {
+    (0..len)
+        .map(|i| ((i.wrapping_mul(131)) ^ (i >> 4) ^ 0x5A) as u8)
+        .collect()
+}
+
+fn snapshot_dir_entries(dir: &std::path::Path) -> BTreeSet<String> {
+    fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn streaming_upload_resume_retry_and_verification() {
+    let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+    let test_dir = std::env::temp_dir().join(format!("quarkoad-m3-{}-{seq}", std::process::id()));
+    let _ = fs::remove_dir_all(&test_dir);
+    fs::create_dir_all(&test_dir).unwrap();
+
+    let plain = deterministic_data(600 * 1024); // 600 KiB
+    let src_path = test_dir.join("movie_4k_test.mp4");
+    fs::write(&src_path, &plain).unwrap();
+
+    let tmp_before = snapshot_dir_entries(&test_dir);
+
+    let oss = Arc::new(Mutex::new(MockOssState {
+        part_size: 150 * 1024, // 150 KiB -> unaligned with 64 KiB encryption chunks
+        fail_part2_503_remaining: 2,
+        fail_part3_permanently: true,
+        ..Default::default()
+    }));
+    let (base, server) = spawn_mock_oss(oss.clone()).await;
+
+    let client = QuarkClient::with_endpoints(QuarkEndpoints {
+        uop_base: base.clone(),
+        pan_base: base.clone(),
+        drive_pc_base: format!("{base}/pc"),
+        drive_web_base: format!("{base}/web"),
+        oss_base_override: Some(format!("{base}/oss")),
+    })
+    .unwrap();
+    client.set_cookie_header("__pus=abc; __puus=def");
+
+    let db = Arc::new(Mutex::new(VaultDatabase::open_in_memory().unwrap()));
+    let manager = TransferManager::with_retry_policy(
+        client,
+        db.clone(),
+        RetryPolicy {
+            max_retries: 3,
+            base_delay_ms: 10,
+        },
+    );
+    let cipher = VaultCipher::new(
+        "m3-pass",
+        Some("m3-salt-123456"),
+        FilenameEncoding::Base32Hex,
+    )
+    .unwrap();
+
+    let task = manager
+        .enqueue_file(&src_path, "vault-root", &cipher)
+        .expect("enqueue");
+    assert_eq!(task.state, "queued");
+
+    // Attempt 1: part 2 retries 503 twice and succeeds; part 3 fails permanently -> task fails cleanly.
+    let err = manager
+        .run_task(
+            &task.id,
+            cipher.clone(),
+            VerifyMode::SampleHeaderAndTail,
+            None,
+        )
+        .await
+        .expect_err("part 3 fault should fail attempt 1");
+    assert!(matches!(err, TransferError::Quark(_)));
+    assert_eq!(
+        db.lock()
+            .unwrap()
+            .list_upload_parts(&task.id)
+            .unwrap()
+            .len(),
+        2,
+        "parts 1 and 2 must be persisted for resume (err={err:?}, put_parts={:?})",
+        oss.lock().unwrap().put_part_numbers
+    );
+    assert_eq!(
+        oss.lock().unwrap().saw_hash_ctx_on_part2.as_deref(),
+        Some("ctx-after-1")
+    );
+
+    // Clear fault & resume: Mock OSS must NOT receive PUT for parts 1 or 2 again.
+    {
+        let mut st = oss.lock().unwrap();
+        st.fail_part3_permanently = false;
+        st.put_part_numbers.clear();
+    }
+
+    let remote_fid = manager
+        .run_task(
+            &task.id,
+            cipher.clone(),
+            VerifyMode::SampleHeaderAndTail,
+            None,
+        )
+        .await
+        .expect("resume should succeed and verify");
+    assert_eq!(remote_fid, "remote-fid-1");
+
+    {
+        let st = oss.lock().unwrap();
+        assert_eq!(
+            st.put_part_numbers,
+            vec![3, 4, 5],
+            "resumed run must skip parts 1 and 2"
+        );
+        let xml = st.complete_xml.as_deref().unwrap();
+        for p in 1..=5 {
+            assert!(xml.contains(&format!("<PartNumber>{p}</PartNumber>")));
+            assert!(xml.contains(&format!("<ETag>\"etag-part-{p}\"</ETag>")));
+        }
+
+        let mut dec = DecryptingReader::new(
+            Cursor::new(&st.assembled),
+            cipher.clone(),
+            st.assembled.len() as u64,
+        )
+        .expect("open decrypt");
+        let mut recovered = Vec::new();
+        dec.read_to_end(&mut recovered).expect("decrypt");
+        assert_eq!(recovered, plain);
+    }
+
+    // Verify source file untouched and zero temp files created inside test_dir.
+    assert_eq!(fs::read(&src_path).unwrap(), plain);
+    assert_eq!(snapshot_dir_entries(&test_dir), tmp_before);
+
+    // Verify corrupted CDN byte causes SampleHeaderAndTail verification failure.
+    oss.lock().unwrap().corrupt_cdn_byte = true;
+    let task2 = manager
+        .enqueue_file(&src_path, "vault-root", &cipher)
+        .expect("enqueue 2");
+    let v_err = manager
+        .run_task(&task2.id, cipher, VerifyMode::SampleHeaderAndTail, None)
+        .await
+        .expect_err("corrupted CDN byte must fail verification");
+    assert!(matches!(v_err, TransferError::VerificationFailed(_)));
+
+    server.abort();
+    let _ = fs::remove_dir_all(&test_dir);
+}

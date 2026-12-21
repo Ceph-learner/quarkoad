@@ -1,12 +1,17 @@
-//! Local SQLite metadata/resume store and platform credential store trait.
-//!
-//! Full schema and Windows DPAPI `keyring` backend land in milestone M2.
+//! Local SQLite WAL metadata/resume store and platform credential store trait.
 
-use std::collections::HashMap;
-use std::sync::Mutex;
+pub mod credentials;
+pub mod db;
 
-use rusqlite::Connection;
 use thiserror::Error;
+
+#[cfg(windows)]
+pub use credentials::WindowsKeyringStore;
+pub use credentials::{
+    default_credential_store, CredentialStore, MemoryCredentialStore, KEY_QUARK_COOKIE,
+    KEY_VAULT_PASSWORD, KEY_VAULT_SALT, SERVICE_NAME,
+};
+pub use db::{PlaybackProgress, UploadPartRecord, UploadTaskRecord, VaultDatabase, VaultProfile};
 
 /// Errors returned by `vault-store`.
 #[derive(Debug, Error)]
@@ -15,90 +20,18 @@ pub enum VaultStoreError {
     Sqlite(#[from] rusqlite::Error),
     #[error("credential store error: {0}")]
     Credential(String),
-}
-
-/// Platform-abstracted credential store (DPAPI/Credential Manager on Windows, memory backend for tests).
-pub trait CredentialStore: Send + Sync {
-    fn get_secret(&self, key: &str) -> Result<Option<String>, VaultStoreError>;
-    fn set_secret(&self, key: &str, value: &str) -> Result<(), VaultStoreError>;
-    fn delete_secret(&self, key: &str) -> Result<(), VaultStoreError>;
-}
-
-/// In-memory credential store intended for unit tests and non-Windows host development.
-#[derive(Default)]
-pub struct MemoryCredentialStore {
-    inner: Mutex<HashMap<String, String>>,
-}
-
-impl CredentialStore for MemoryCredentialStore {
-    fn get_secret(&self, key: &str) -> Result<Option<String>, VaultStoreError> {
-        let guard = self
-            .inner
-            .lock()
-            .map_err(|_| VaultStoreError::Credential("mutex poisoned".to_owned()))?;
-        Ok(guard.get(key).cloned())
-    }
-
-    fn set_secret(&self, key: &str, value: &str) -> Result<(), VaultStoreError> {
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| VaultStoreError::Credential("mutex poisoned".to_owned()))?;
-        guard.insert(key.to_owned(), value.to_owned());
-        Ok(())
-    }
-
-    fn delete_secret(&self, key: &str) -> Result<(), VaultStoreError> {
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| VaultStoreError::Credential("mutex poisoned".to_owned()))?;
-        guard.remove(key);
-        Ok(())
-    }
-}
-
-/// SQLite-backed store for vault metadata, upload resume state, and playback positions.
-pub struct VaultDatabase {
-    conn: Connection,
-}
-
-impl VaultDatabase {
-    /// Opens an in-memory SQLite database and initializes the base metadata table.
-    pub fn open_in_memory() -> Result<Self, VaultStoreError> {
-        let conn = Connection::open_in_memory()?;
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS schema_meta (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            );",
-        )?;
-        tracing::debug!("opened in-memory vault database");
-        Ok(Self { conn })
-    }
-
-    /// Queries the active SQLite journal mode.
-    pub fn journal_mode(&self) -> Result<String, VaultStoreError> {
-        let mode: String = self
-            .conn
-            .query_row("PRAGMA journal_mode;", [], |row| row.get(0))?;
-        Ok(mode)
-    }
-
-    /// Checks whether the base metadata table exists.
-    pub fn has_schema_meta_table(&self) -> Result<bool, VaultStoreError> {
-        let count: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta';",
-            [],
-            |row| row.get(0),
-        )?;
-        Ok(count == 1)
-    }
+    #[error("storage I/O error: {0}")]
+    Io(String),
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
     use super::*;
+
+    static DB_COUNTER: AtomicU64 = AtomicU64::new(0);
 
     #[test]
     fn bundled_sqlite_opens_and_initializes_schema() {
@@ -110,6 +43,98 @@ mod tests {
             .journal_mode()
             .expect("journal mode query should succeed")
             .is_empty());
+    }
+
+    #[test]
+    fn file_backed_wal_persists_crud_and_cascades_parts() {
+        let id = DB_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("quarkoad-store-{}-{id}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let db_path = dir.join("vault.db");
+
+        {
+            let db = VaultDatabase::open(&db_path).expect("open wal db");
+            assert_eq!(db.journal_mode().expect("journal mode"), "wal");
+
+            let profile = VaultProfile {
+                vault_root_fid: "fid-root".to_owned(),
+                vault_root_name: "VaultEnc".to_owned(),
+                filename_encoding: "base32".to_owned(),
+                has_custom_salt: true,
+                updated_at: 100,
+            };
+            db.save_vault_profile(&profile).expect("save profile");
+            assert_eq!(db.get_vault_profile().expect("get profile"), Some(profile));
+
+            let task = UploadTaskRecord {
+                id: "task-1".to_owned(),
+                local_path: "/video.mp4".to_owned(),
+                remote_parent_fid: "fid-root".to_owned(),
+                remote_encrypted_name: "abc".to_owned(),
+                display_name: "video.mp4".to_owned(),
+                plaintext_size: 1024,
+                ciphertext_size: 1072,
+                initial_nonce_hex: "00".repeat(24),
+                task_id: Some("t1".to_owned()),
+                upload_id: Some("u1".to_owned()),
+                bucket: Some("b1".to_owned()),
+                obj_key: Some("k1".to_owned()),
+                auth_info: None,
+                callback_json: None,
+                part_size: 4_194_304,
+                state: "running".to_owned(),
+                uploaded_bytes: 512,
+                error_message: None,
+                created_at: 10,
+                updated_at: 20,
+            };
+            db.upsert_upload_task(&task).expect("upsert task");
+            db.save_upload_part(&UploadPartRecord {
+                task_local_id: "task-1".to_owned(),
+                part_number: 1,
+                etag: "\"etag1\"".to_owned(),
+                byte_len: 512,
+            })
+            .expect("save part");
+            db.update_upload_task_state("task-1", "paused", 512, None, 30)
+                .expect("update state");
+            db.save_playback_progress(&PlaybackProgress {
+                fid: "vid-1".to_owned(),
+                position_secs: 42.5,
+                duration_secs: 120.0,
+                updated_at: 50,
+            })
+            .expect("save progress");
+            db.set_setting("theme", "dark").expect("set setting");
+        }
+
+        // Re-open and verify persistence + cascade delete
+        {
+            let db = VaultDatabase::open(&db_path).expect("reopen wal db");
+            let tasks = db.list_upload_tasks().expect("list tasks");
+            assert_eq!(tasks.len(), 1);
+            assert_eq!(tasks[0].state, "paused");
+            assert_eq!(db.list_upload_parts("task-1").expect("parts").len(), 1);
+            assert_eq!(
+                db.get_playback_progress("vid-1")
+                    .expect("progress")
+                    .unwrap()
+                    .position_secs,
+                42.5
+            );
+            assert_eq!(
+                db.get_setting("theme").expect("setting"),
+                Some("dark".to_owned())
+            );
+
+            db.delete_upload_task("task-1").expect("delete task");
+            assert!(db.get_upload_task("task-1").expect("gone").is_none());
+            assert!(db.list_upload_parts("task-1").expect("cascaded").is_empty());
+            db.clear_vault_profile().expect("clear profile");
+            assert!(db.get_vault_profile().expect("cleared").is_none());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

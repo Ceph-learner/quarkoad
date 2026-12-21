@@ -22,6 +22,7 @@ use crate::models::{
 use crate::session::CookieMap;
 
 const PC_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.56 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch";
+pub const OSS_USER_AGENT: &str = "aliyun-sdk-js/6.6.1 Chrome 98.0.4758.102 on Windows 10 64-bit";
 const QR_CLIENT_ID: &str = "532";
 
 /// Callback invoked whenever HTTP `Set-Cookie` headers update session cookies (e.g. `__puus`).
@@ -755,6 +756,7 @@ impl QuarkClient {
                 headers.insert("x-oss-hash-ctx", hv);
             }
         }
+        headers.insert("x-oss-user-agent", HeaderValue::from_static(OSS_USER_AGENT));
 
         let resp = self
             .http
@@ -830,6 +832,7 @@ impl QuarkClient {
                 headers.insert("x-oss-callback", hv);
             }
         }
+        headers.insert("x-oss-user-agent", HeaderValue::from_static(OSS_USER_AGENT));
 
         let resp = self
             .http

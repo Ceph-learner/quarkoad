@@ -1,6 +1,6 @@
 # Handoff Guide
 
-## Current Status: M3 Complete (Awaiting Review & Tag `v0.1.0-m3`)
+## Current Status: M3 Complete (Tagged v0.1.0-m3)
 
 ### Completed in M3
 - Added Quark multipart upload endpoints and `oss_base_override` to `crates/quark-client`.

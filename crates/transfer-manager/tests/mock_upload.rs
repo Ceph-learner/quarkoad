@@ -25,6 +25,9 @@ struct MockOssState {
     parts: BTreeMap<u32, Vec<u8>>,
     put_part_numbers: Vec<u32>,
     saw_hash_ctx_on_part2: Option<String>,
+    saw_hash_ctx_on_part3: Option<String>,
+    saw_put_oss_ua: bool,
+    saw_complete_oss_ua: bool,
     complete_xml: Option<String>,
     assembled: Vec<u8>,
     fail_part3_permanently: bool,
@@ -107,6 +110,13 @@ async fn oss_put_part(
         .unwrap_or(0);
     let mut st = state.lock().unwrap();
     st.put_part_numbers.push(part_num);
+    if headers
+        .get("x-oss-user-agent")
+        .and_then(|v| v.to_str().ok())
+        == Some(quark_client::OSS_USER_AGENT)
+    {
+        st.saw_put_oss_ua = true;
+    }
 
     if part_num == 2 {
         st.saw_hash_ctx_on_part2 = headers
@@ -119,8 +129,14 @@ async fn oss_put_part(
         }
     }
 
-    if part_num == 3 && st.fail_part3_permanently {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "injected fault").into_response();
+    if part_num == 3 {
+        st.saw_hash_ctx_on_part3 = headers
+            .get("x-oss-hash-ctx")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        if st.fail_part3_permanently {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "injected fault").into_response();
+        }
     }
 
     st.parts.insert(part_num, body.to_vec());
@@ -136,9 +152,17 @@ async fn oss_put_part(
     (StatusCode::OK, resp_headers, "").into_response()
 }
 
-async fn oss_complete(State(state): State<Arc<Mutex<MockOssState>>>, body: Bytes) -> Response {
+async fn oss_complete(
+    State(state): State<Arc<Mutex<MockOssState>>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let xml = String::from_utf8(body.to_vec()).unwrap();
     let mut st = state.lock().unwrap();
+    st.saw_complete_oss_ua = headers
+        .get("x-oss-user-agent")
+        .and_then(|v| v.to_str().ok())
+        == Some(quark_client::OSS_USER_AGENT);
     st.complete_xml = Some(xml);
     let mut assembled = Vec::new();
     for bytes in st.parts.values() {
@@ -307,6 +331,16 @@ async fn streaming_upload_resume_retry_and_verification() {
             st.put_part_numbers,
             vec![3, 4, 5],
             "resumed run must skip parts 1 and 2"
+        );
+        assert!(st.saw_put_oss_ua, "PUT must send x-oss-user-agent");
+        assert!(
+            st.saw_complete_oss_ua,
+            "CompleteMultipartUpload must send x-oss-user-agent"
+        );
+        assert_eq!(
+            st.saw_hash_ctx_on_part3.as_deref(),
+            Some("ctx-after-2"),
+            "resumed run must restore persisted x-oss-hash-ctx"
         );
         let xml = st.complete_xml.as_deref().unwrap();
         for p in 1..=5 {

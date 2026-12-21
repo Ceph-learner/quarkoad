@@ -440,6 +440,12 @@ impl VaultDatabase {
         )?;
         Ok(())
     }
+
+    pub fn delete_setting(&self, key: &str) -> Result<(), VaultStoreError> {
+        self.conn
+            .execute("DELETE FROM app_settings WHERE key = ?1;", params![key])?;
+        Ok(())
+    }
 }
 
 fn row_to_upload_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<UploadTaskRecord> {

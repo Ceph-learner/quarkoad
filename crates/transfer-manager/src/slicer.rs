@@ -6,6 +6,7 @@ use std::path::Path;
 
 use md5::{Digest as _, Md5};
 use sha1::Sha1;
+use tokio_util::sync::CancellationToken;
 use vault_crypt::{
     ciphertext_size, encrypt_chunk, EncryptingReader, VaultCipher, CHUNK_CIPHERTEXT_SIZE,
     CHUNK_DATA_SIZE, FILE_HEADER_SIZE, NONCE_SIZE, RCLONE_MAGIC,
@@ -30,6 +31,17 @@ pub fn compute_encrypted_hashes(
     cipher: &VaultCipher,
     initial_nonce: &[u8; NONCE_SIZE],
 ) -> Result<EncryptedFileHashes, TransferError> {
+    let cancel = CancellationToken::new();
+    compute_encrypted_hashes_cancellable(local_path, cipher, initial_nonce, &cancel)
+}
+
+/// Cancellable variant of [`compute_encrypted_hashes`] that checks `cancel` on every 64 KiB read.
+pub fn compute_encrypted_hashes_cancellable(
+    local_path: &Path,
+    cipher: &VaultCipher,
+    initial_nonce: &[u8; NONCE_SIZE],
+    cancel: &CancellationToken,
+) -> Result<EncryptedFileHashes, TransferError> {
     let file = File::open(local_path)?;
     let plaintext_len = file.metadata()?.len();
     let expected_ct_len = ciphertext_size(plaintext_len);
@@ -41,6 +53,9 @@ pub fn compute_encrypted_hashes(
     let mut total_read = 0u64;
 
     loop {
+        if cancel.is_cancelled() {
+            return Err(TransferError::Paused);
+        }
         let n = reader.read(&mut buf)?;
         if n == 0 {
             break;

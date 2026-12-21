@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   clearCompletedUploads,
@@ -63,6 +63,7 @@ export default function TransfersView(props: TransfersViewProps) {
   onMount(() => {
     void refresh();
 
+    let disposed = false;
     let unlistenProgress: (() => void) | null = null;
     void onTransferUpdated((updated) => {
       setTasks((prev) => {
@@ -73,34 +74,49 @@ export default function TransfersView(props: TransfersViewProps) {
         return next;
       });
     }).then((fn) => {
-      unlistenProgress = fn;
+      if (disposed) {
+        fn?.();
+      } else {
+        unlistenProgress = fn;
+      }
     });
 
+    onCleanup(() => {
+      disposed = true;
+      unlistenProgress?.();
+    });
+  });
+
+  createEffect(() => {
+    if (!props.ipcConnected) return;
+    let disposed = false;
     let unlistenDrag: (() => void) | null = null;
-    if (props.ipcConnected) {
-      try {
-        void getCurrentWebview()
-          .onDragDropEvent((event) => {
-            if (event.payload.type === "over" || event.payload.type === "enter") {
-              setIsDragging(true);
-            } else if (event.payload.type === "drop") {
-              setIsDragging(false);
-              void enqueuePaths(event.payload.paths);
-            } else {
-              setIsDragging(false);
-            }
-          })
-          .then((fn) => {
+    try {
+      void getCurrentWebview()
+        .onDragDropEvent((event) => {
+          if (event.payload.type === "over" || event.payload.type === "enter") {
+            setIsDragging(true);
+          } else if (event.payload.type === "drop") {
+            setIsDragging(false);
+            void enqueuePaths(event.payload.paths);
+          } else {
+            setIsDragging(false);
+          }
+        })
+        .then((fn) => {
+          if (disposed) {
+            fn();
+          } else {
             unlistenDrag = fn;
-          })
-          .catch(() => undefined);
-      } catch {
-        // Browser preview fallback
-      }
+          }
+        })
+        .catch(() => undefined);
+    } catch {
+      // Browser preview fallback
     }
 
     onCleanup(() => {
-      unlistenProgress?.();
+      disposed = true;
       unlistenDrag?.();
     });
   });
@@ -167,7 +183,9 @@ export default function TransfersView(props: TransfersViewProps) {
               type="button"
               class="btn-ghost"
               onClick={() => {
-                void clearCompletedUploads().then(() => refresh());
+                void clearCompletedUploads()
+                  .then(() => refresh())
+                  .catch((err) => setError(String(err)));
               }}
             >
               清理已完成
@@ -205,7 +223,11 @@ export default function TransfersView(props: TransfersViewProps) {
                       <button
                         type="button"
                         class="btn-secondary"
-                        onClick={() => void pauseUploadTask(task.id).then(() => refresh())}
+                        onClick={() =>
+                          void pauseUploadTask(task.id)
+                            .then(() => refresh())
+                            .catch((err) => setError(String(err)))
+                        }
                       >
                         暂停
                       </button>
@@ -215,7 +237,9 @@ export default function TransfersView(props: TransfersViewProps) {
                         type="button"
                         class="btn-primary"
                         onClick={() =>
-                          void resumeUploadTask(task.id, verifyMode()).then(() => refresh())
+                          void resumeUploadTask(task.id, verifyMode())
+                            .then(() => refresh())
+                            .catch((err) => setError(String(err)))
                         }
                       >
                         继续上传
@@ -224,7 +248,11 @@ export default function TransfersView(props: TransfersViewProps) {
                     <button
                       type="button"
                       class="btn-ghost"
-                      onClick={() => void removeUploadTask(task.id).then(() => refresh())}
+                      onClick={() =>
+                        void removeUploadTask(task.id)
+                          .then(() => refresh())
+                          .catch((err) => setError(String(err)))
+                      }
                     >
                       移除
                     </button>

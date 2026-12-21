@@ -5,7 +5,7 @@ pub mod error;
 pub mod models;
 pub mod session;
 
-pub use client::{CookieUpdateHook, QuarkClient, QuarkEndpoints};
+pub use client::{CookieUpdateHook, QuarkClient, QuarkEndpoints, OSS_USER_AGENT};
 pub use error::QuarkClientError;
 pub use models::{
     AccountInfo, DecryptedEntry, DownloadLink, FileListPage, MemberInfo, OssPartResult,

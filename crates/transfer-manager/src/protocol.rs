@@ -3,6 +3,7 @@
 use std::time::{Duration, SystemTime};
 
 use md5::{Digest as _, Md5};
+use quark_client::OSS_USER_AGENT;
 
 /// Exponential backoff retry configuration for transient upload failures.
 #[derive(Debug, Clone, Copy)]
@@ -55,7 +56,7 @@ pub fn build_put_auth_meta(
     };
     format!(
         "PUT\n\napplication/octet-stream\n{date_rfc1123}\n\
-x-oss-date:{date_rfc1123}\n{hash_line}\
+x-oss-date:{date_rfc1123}\n{hash_line}x-oss-user-agent:{OSS_USER_AGENT}\n\
 /{bucket}/{key}?partNumber={part_number}&uploadId={upload_id}"
     )
 }
@@ -77,7 +78,7 @@ pub fn build_complete_auth_meta(
     };
     format!(
         "POST\n{content_md5_b64}\napplication/xml\n{date_rfc1123}\n\
-{callback_line}x-oss-date:{date_rfc1123}\n\
+{callback_line}x-oss-date:{date_rfc1123}\nx-oss-user-agent:{OSS_USER_AGENT}\n\
 /{bucket}/{key}?uploadId={upload_id}"
     )
 }
@@ -133,10 +134,31 @@ mod tests {
         );
         assert!(meta.contains("x-oss-date:Mon, 21 Dec 2026 08:00:00 GMT\n"));
         assert!(meta.contains("x-oss-hash-ctx:ctx123\n"));
+        assert!(meta.contains(&format!("x-oss-user-agent:{OSS_USER_AGENT}\n")));
         let date_pos = meta.find("x-oss-date:").unwrap();
         let hash_pos = meta.find("x-oss-hash-ctx:").unwrap();
+        let ua_pos = meta.find("x-oss-user-agent:").unwrap();
         assert!(hash_pos > date_pos);
+        assert!(ua_pos > hash_pos);
         assert!(meta.ends_with("/bkt/dir/obj?partNumber=2&uploadId=uid"));
+    }
+
+    #[test]
+    fn complete_auth_meta_orders_oss_headers_alphabetically() {
+        let meta = build_complete_auth_meta(
+            "bkt",
+            "/dir/obj",
+            "uid",
+            "md5==",
+            "cb==",
+            "Mon, 21 Dec 2026 08:00:00 GMT",
+        );
+        let cb_pos = meta.find("x-oss-callback:").unwrap();
+        let date_pos = meta.find("x-oss-date:").unwrap();
+        let ua_pos = meta.find("x-oss-user-agent:").unwrap();
+        assert!(date_pos > cb_pos);
+        assert!(ua_pos > date_pos);
+        assert!(meta.ends_with("/bkt/dir/obj?uploadId=uid"));
     }
 
     #[test]

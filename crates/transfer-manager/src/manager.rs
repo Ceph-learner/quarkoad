@@ -21,9 +21,13 @@ use crate::protocol::{
     build_complete_auth_meta, build_complete_multipart_xml, build_put_auth_meta,
     content_md5_base64, format_oss_date, RetryPolicy,
 };
-use crate::slicer::{compute_encrypted_hashes, read_ciphertext_window};
+use crate::slicer::{compute_encrypted_hashes_cancellable, read_ciphertext_window};
 
 const DEFAULT_MAX_CONCURRENT: usize = 2;
+
+fn hash_ctx_setting_key(task_local_id: &str) -> String {
+    format!("upload_hash_ctx:{task_local_id}")
+}
 
 /// Post-upload cloud integrity check mode (local source file is NEVER deleted automatically).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -239,10 +243,12 @@ impl TransferManager {
                 handle.token.cancel();
             }
         }
-        self.db
+        let db = self
+            .db
             .lock()
-            .map_err(|_| TransferError::InvalidTask("db mutex poisoned".to_owned()))?
-            .delete_upload_task(id)?;
+            .map_err(|_| TransferError::InvalidTask("db mutex poisoned".to_owned()))?;
+        db.delete_upload_task(id)?;
+        let _ = db.delete_setting(&hash_ctx_setting_key(id));
         Ok(())
     }
 
@@ -394,7 +400,19 @@ impl TransferManager {
             if cancel.is_cancelled() {
                 return Err(TransferError::Paused);
             }
-            let hashes = compute_encrypted_hashes(&local_path, cipher, &initial_nonce)?;
+            let hash_path = local_path.clone();
+            let hash_cipher = cipher.clone();
+            let hash_cancel = cancel.clone();
+            let hashes = tokio::task::spawn_blocking(move || {
+                compute_encrypted_hashes_cancellable(
+                    &hash_path,
+                    &hash_cipher,
+                    &initial_nonce,
+                    &hash_cancel,
+                )
+            })
+            .await
+            .map_err(|e| TransferError::InvalidTask(format!("hash task join error: {e}")))??;
             record.plaintext_size = hashes.plaintext_size;
             record.ciphertext_size = hashes.ciphertext_size;
 
@@ -488,7 +506,13 @@ impl TransferManager {
         let total_parts = record.ciphertext_size.div_ceil(part_size) as u32;
         let started_at = Instant::now();
         let initial_uploaded = uploaded_bytes;
-        let mut hash_ctx: Option<String> = None;
+        let mut hash_ctx: Option<String> = self
+            .db
+            .lock()
+            .ok()
+            .and_then(|db| db.get_setting(&hash_ctx_setting_key(task_local_id)).ok())
+            .flatten()
+            .filter(|s| !s.is_empty());
 
         // Phase 2: stream encrypted ciphertext windows directly into OSS PUT parts.
         for part_number in 1..=total_parts {
@@ -501,14 +525,21 @@ impl TransferManager {
 
             let ct_start = (u64::from(part_number - 1)) * part_size;
             let ct_len = (record.ciphertext_size - ct_start).min(part_size) as usize;
-            let part_bytes = read_ciphertext_window(
-                &local_path,
-                cipher,
-                &initial_nonce,
-                record.plaintext_size,
-                ct_start,
-                ct_len,
-            )?;
+            let slice_path = local_path.clone();
+            let slice_cipher = cipher.clone();
+            let pt_size = record.plaintext_size;
+            let part_bytes = tokio::task::spawn_blocking(move || {
+                read_ciphertext_window(
+                    &slice_path,
+                    &slice_cipher,
+                    &initial_nonce,
+                    pt_size,
+                    ct_start,
+                    ct_len,
+                )
+            })
+            .await
+            .map_err(|e| TransferError::InvalidTask(format!("slice task join error: {e}")))??;
 
             let part_result = self
                 .upload_part_with_retry(
@@ -525,7 +556,10 @@ impl TransferManager {
                 .await?;
 
             if let Some(next_ctx) = part_result.next_hash_ctx {
-                hash_ctx = Some(next_ctx);
+                hash_ctx = Some(next_ctx.clone());
+                if let Ok(db) = self.db.lock() {
+                    let _ = db.set_setting(&hash_ctx_setting_key(task_local_id), &next_ctx);
+                }
             }
 
             self.db
@@ -688,6 +722,9 @@ impl TransferManager {
         record.error_message = None;
         record.updated_at = now_epoch_secs();
         self.persist_task(record, progress_cb, 0)?;
+        if let Ok(db) = self.db.lock() {
+            let _ = db.delete_setting(&hash_ctx_setting_key(&record.id));
+        }
         Ok(remote_fid.to_owned())
     }
 

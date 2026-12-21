@@ -8,8 +8,19 @@ publish = false
 
 [dependencies]
 axum = { workspace = true }
+bytes = { workspace = true }
+data-encoding = { workspace = true }
+futures-core = { workspace = true }
+getrandom = { workspace = true }
 quark-client = { path = "../quark-client" }
+reqwest = { workspace = true }
+serde = { workspace = true }
+sha1 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+tokio-util = { workspace = true }
 tracing = { workspace = true }
 vault-crypt = { path = "../vault-crypt" }
+
+[dev-dependencies]
+serde_json = { workspace = true }

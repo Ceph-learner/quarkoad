@@ -28,8 +28,10 @@ repository = "https://github.com/Ceph-learner/quarkoad"
 
 [workspace.dependencies]
 aes = "0.8"
+bytes = "1"
 crypto_secretbox = "0.1"
 data-encoding = "2"
+futures-core = "0.3"
 getrandom = "0.2"
 httpdate = "1"
 md-5 = "0.10"

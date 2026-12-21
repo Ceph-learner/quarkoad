@@ -2653,6 +2653,7 @@ dependencies = [
  "player-engine",
  "quark-client",
  "serde",
+ "stream-proxy",
  "tauri",
  "tauri-build",
  "tokio",
@@ -3431,9 +3432,18 @@ name = "stream-proxy"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "bytes",
+ "data-encoding",
+ "futures-core",
+ "getrandom 0.2.17",
  "quark-client",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha1",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tracing",
  "vault-crypt",
 ]

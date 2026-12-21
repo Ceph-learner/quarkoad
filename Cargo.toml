@@ -27,6 +27,11 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/Ceph-learner/quarkoad"
 
 [workspace.dependencies]
+aes = "0.8"
+crypto_secretbox = "0.1"
+data-encoding = "2"
+getrandom = "0.2"
+scrypt = { version = "0.11", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "fs", "net", "signal"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "cookies", "json", "stream", "gzip"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }

@@ -1,7 +1,9 @@
 mod commands;
 mod state;
 
-use tauri::Manager;
+use std::sync::atomic::Ordering;
+
+use tauri::{Manager, WindowEvent};
 use vault_store::VaultDatabase;
 
 use crate::state::AppState;
@@ -16,8 +18,20 @@ pub fn run() {
                     .or_else(|_| VaultDatabase::open_in_memory())?,
                 None => VaultDatabase::open_in_memory()?,
             };
-            app.manage(AppState::initialize(db, app_data_dir));
+            let state = AppState::initialize(db, app_data_dir);
+            if state.player.anti_capture_enabled.load(Ordering::Relaxed) {
+                let _ = commands::apply_main_anti_capture(app.handle(), true);
+            }
+            app.manage(state);
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::Resized(_) = event {
+                    let state = window.state::<AppState>();
+                    state.player.resize_host_window();
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_app_info,
@@ -41,13 +55,25 @@ pub fn run() {
             commands::update_cache_settings,
             commands::clear_l2_cache,
             commands::run_stream_speed_test,
+            commands::get_player_status,
+            commands::set_libmpv_path,
+            commands::download_libmpv_lgpl,
+            commands::start_playback,
+            commands::player_command,
+            commands::set_boss_mode,
+            commands::launch_external_player,
+            commands::set_external_player_path,
+            commands::set_anti_capture,
+            commands::get_playback_progress,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Quarkoad desktop application");
 
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
-            app_handle.state::<AppState>().proxy.shutdown();
+            let state = app_handle.state::<AppState>();
+            state.player.shutdown(&state.db);
+            state.proxy.shutdown();
         }
     });
 }

@@ -21,6 +21,8 @@ interface LibraryViewProps {
   onOpenVaultSetup: () => void;
   onLogout: () => void;
   onUploadToFolder: (fid: string, label: string) => void;
+  onPlayEntry: (entry: DecryptedEntry) => void;
+  onExternalPlayEntry: (entry: DecryptedEntry) => void;
 }
 
 export default function LibraryView(props: LibraryViewProps) {
@@ -308,6 +310,26 @@ export default function LibraryView(props: LibraryViewProps) {
                     </span>
                     <Show when={!entry.isDir && entry.encryptedValid && props.ipcConnected}>
                       <div class="entry-actions">
+                        <button
+                          type="button"
+                          class="btn-primary"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            props.onPlayEntry(entry);
+                          }}
+                        >
+                          播放
+                        </button>
+                        <button
+                          type="button"
+                          class="btn-secondary"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            props.onExternalPlayEntry(entry);
+                          }}
+                        >
+                          外部播放
+                        </button>
                         <button
                           type="button"
                           class="btn-secondary"

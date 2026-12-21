@@ -20,7 +20,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 player-engine = { path = "../../../crates/player-engine" }
 quark-client = { path = "../../../crates/quark-client" }
+reqwest = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 stream-proxy = { path = "../../../crates/stream-proxy" }
 tauri = { version = "2", features = [] }
 tokio = { workspace = true }
@@ -29,3 +31,6 @@ transfer-manager = { path = "../../../crates/transfer-manager" }
 url = { workspace = true }
 vault-crypt = { path = "../../../crates/vault-crypt" }
 vault-store = { path = "../../../crates/vault-store" }
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"

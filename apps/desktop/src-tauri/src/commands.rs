@@ -1,19 +1,30 @@
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+use player_engine::{
+    launch_external_player as spawn_external_player, set_window_anti_capture, PlaybackState,
+    PlayerControlCommand, PlayerRuntimeInfo, VideoHostWindow, LIBMPV_DLL_NAME,
+};
 use quark_client::{AccountInfo, CookieMap, DecryptedEntry, MemberInfo, QrPollStatus};
 use serde::Serialize;
+use serde_json::Value;
 use stream_proxy::{ProxyDiagnostics, SpeedTestResult};
+use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use transfer_manager::{TransferTaskView, VerifyMode};
 use url::Url;
 use vault_crypt::VaultCipher;
-use vault_store::{VaultProfile, KEY_QUARK_COOKIE, KEY_VAULT_PASSWORD, KEY_VAULT_SALT};
+use vault_store::{
+    PlaybackProgress, VaultProfile, KEY_QUARK_COOKIE, KEY_VAULT_PASSWORD, KEY_VAULT_SALT,
+};
 
 use crate::state::{
-    now_epoch_secs, parse_encoding, AppState, UnlockedVault, SETTING_L1_MAX_MB,
-    SETTING_L2_CLEAR_ON_EXIT, SETTING_L2_MAX_MB,
+    now_epoch_secs, parse_encoding, AppState, UnlockedVault, SETTING_ANTI_CAPTURE,
+    SETTING_EXTERNAL_PLAYER_PATH, SETTING_L1_MAX_MB, SETTING_L2_CLEAR_ON_EXIT, SETTING_L2_MAX_MB,
+    SETTING_LIBMPV_PATH,
 };
 
 const LOGIN_WINDOW_LABEL: &str = "quark-login";
@@ -572,4 +583,434 @@ pub async fn run_stream_speed_test(
         .run_speed_test(&fid, sample)
         .await
         .map_err(|e| format!("流式解密测速失败：{e}"))
+}
+
+#[cfg(windows)]
+fn main_window_hwnd(app: &AppHandle) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let win = app.get_webview_window("main")?;
+    let handle = win.window_handle().ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+fn main_window_hwnd(_app: &AppHandle) -> Option<isize> {
+    None
+}
+
+pub fn apply_main_anti_capture(app: &AppHandle, enabled: bool) -> Result<bool, String> {
+    let Some(hwnd) = main_window_hwnd(app) else {
+        return Ok(false);
+    };
+    set_window_anti_capture(hwnd, enabled).map_err(|e| format!("设置防截屏失败：{e}"))
+}
+
+fn is_valid_pe64_dll(path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    if bytes.len() < 0x100 || &bytes[0..2] != b"MZ" {
+        return false;
+    }
+    let pe_off = u32::from_le_bytes([bytes[0x3C], bytes[0x3D], bytes[0x3E], bytes[0x3F]]) as usize;
+    if pe_off + 26 > bytes.len() || &bytes[pe_off..pe_off + 4] != b"PE\0\0" {
+        return false;
+    }
+    let machine = u16::from_le_bytes([bytes[pe_off + 4], bytes[pe_off + 5]]);
+    let chars = u16::from_le_bytes([bytes[pe_off + 22], bytes[pe_off + 23]]);
+    let opt_magic = u16::from_le_bytes([bytes[pe_off + 24], bytes[pe_off + 25]]);
+    machine == 0x8664 && opt_magic == 0x020B && (chars & 0x2000) != 0
+}
+
+#[tauri::command]
+pub fn get_player_status(state: State<'_, AppState>) -> PlayerRuntimeInfo {
+    state.player.runtime_info()
+}
+
+#[tauri::command]
+pub fn set_libmpv_path(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<PlayerRuntimeInfo, String> {
+    let trimmed = path.trim();
+    if !trimmed.is_empty() && !Path::new(trimmed).is_file() {
+        return Err(format!("找不到指定的 DLL 文件：{trimmed}"));
+    }
+    if let Ok(mut guard) = state.player.libmpv_path.write() {
+        *guard = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        };
+    }
+    state
+        .db
+        .lock()
+        .map_err(|_| "数据库锁异常".to_owned())?
+        .set_setting(SETTING_LIBMPV_PATH, trimmed)
+        .map_err(|e| format!("保存 libmpv 路径失败：{e}"))?;
+    Ok(state.player.runtime_info())
+}
+
+#[tauri::command]
+pub async fn download_libmpv_lgpl(state: State<'_, AppState>) -> Result<PlayerRuntimeInfo, String> {
+    let target_dir = state
+        .player
+        .app_data_dir
+        .as_ref()
+        .map(|d| d.join("bin"))
+        .or_else(|| state.player.exe_dir.clone())
+        .ok_or_else(|| "无法确定 libmpv 安装目录".to_owned())?;
+    std::fs::create_dir_all(&target_dir).map_err(|e| format!("创建目录失败：{e}"))?;
+
+    let http = reqwest::Client::builder()
+        .user_agent("Quarkoad/0.1")
+        .timeout(Duration::from_secs(180))
+        .build()
+        .map_err(|e| format!("初始化下载客户端失败：{e}"))?;
+
+    let meta: Value = http
+        .get("https://api.github.com/repos/zhongfly/mpv-winbuild/releases/latest")
+        .send()
+        .await
+        .map_err(|e| format!("查询 zhongfly/mpv-winbuild 失败：{e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("解析发布信息失败：{e}"))?;
+
+    let assets = meta
+        .get("assets")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "发布信息中未找到下载资源".to_owned())?;
+
+    let asset = assets
+        .iter()
+        .find(|a| {
+            a.get("name").and_then(Value::as_str).is_some_and(|n| {
+                n.starts_with("mpv-dev-lgpl-x86_64-") && !n.contains("-v3-") && n.ends_with(".7z")
+            })
+        })
+        .ok_or_else(|| {
+            "未找到非 v3 的 LGPL x86_64 构建包，请使用 scripts/fetch-libmpv-lgpl.ps1 手动获取"
+                .to_owned()
+        })?;
+
+    let name = asset
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("mpv-dev-lgpl.7z");
+    let url = asset
+        .get("browser_download_url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "缺少下载链接".to_owned())?;
+
+    let archive_path = target_dir.join(name);
+    let bytes = http
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("下载 LGPL libmpv 失败：{e}"))?
+        .bytes()
+        .await
+        .map_err(|e| format!("读取下载内容失败：{e}"))?;
+    std::fs::write(&archive_path, &bytes).map_err(|e| format!("写入压缩包失败：{e}"))?;
+
+    let extract_res = tokio::task::spawn_blocking({
+        let archive = archive_path.clone();
+        let out_dir = target_dir.clone();
+        move || extract_libmpv_archive(&archive, &out_dir)
+    })
+    .await
+    .map_err(|e| format!("解压任务异常：{e}"))?;
+    let _ = std::fs::remove_file(&archive_path);
+    extract_res?;
+
+    let dll_path = target_dir.join(LIBMPV_DLL_NAME);
+    if !is_valid_pe64_dll(&dll_path) {
+        let _ = std::fs::remove_file(&dll_path);
+        return Err("校验失败：解压得到的 libmpv-2.dll 不是有效的 x86_64 PE32+ DLL".to_owned());
+    }
+
+    let path_str = dll_path.to_string_lossy().into_owned();
+    if let Ok(mut guard) = state.player.libmpv_path.write() {
+        *guard = Some(path_str.clone());
+    }
+    state
+        .db
+        .lock()
+        .map_err(|_| "数据库锁异常".to_owned())?
+        .set_setting(SETTING_LIBMPV_PATH, &path_str)
+        .map_err(|e| format!("保存 libmpv 路径失败：{e}"))?;
+
+    Ok(state.player.runtime_info())
+}
+
+fn extract_libmpv_archive(archive: &Path, out_dir: &Path) -> Result<(), String> {
+    let out_arg = format!("-o{}", out_dir.display());
+    if Command::new("7z")
+        .args(["e", "-y", &out_arg])
+        .arg(archive)
+        .arg(LIBMPV_DLL_NAME)
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        return Ok(());
+    }
+    // Windows 10/11 built-in libarchive tar supports .7z extraction.
+    if Command::new("tar")
+        .arg("-xf")
+        .arg(archive)
+        .arg("-C")
+        .arg(out_dir)
+        .arg(LIBMPV_DLL_NAME)
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        return Ok(());
+    }
+    Err("未能自动解压 .7z（未检测到 7z 或支持 7z 的 tar），请运行 scripts/fetch-libmpv-lgpl.ps1 或手动指定 libmpv-2.dll".to_owned())
+}
+
+#[tauri::command]
+pub fn start_playback(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    fid: String,
+    display_name: String,
+    ciphertext_size: u64,
+    on_state: Channel<PlaybackState>,
+) -> Result<(), String> {
+    if !state.client.is_logged_in() {
+        return Err("尚未登录夸克网盘".to_owned());
+    }
+    if state.active_vault().is_none() {
+        return Err("尚未设置或解锁加密保险库".to_owned());
+    }
+
+    let (Some(dll_path), _) = state.player.resolved_libmpv() else {
+        return Err(
+            "MISSING_LIBMPV: 未找到 LGPL libmpv-2.dll，请先下载/指定 DLL 或使用外部播放器播放"
+                .to_owned(),
+        );
+    };
+
+    let stream_url = state
+        .proxy
+        .stream_url(&fid, &display_name, ciphertext_size)
+        .map_err(|e| format!("生成回环播放地址失败：{e}"))?;
+
+    let resume_secs = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.get_playback_progress(&fid).ok().flatten())
+        .filter(|p| {
+            p.position_secs >= 5.0
+                && p.duration_secs > 15.0
+                && p.position_secs < p.duration_secs - 10.0
+        })
+        .map(|p| p.position_secs);
+
+    let wid = if let Some(parent_hwnd) = main_window_hwnd(&app) {
+        let mut host_guard = state
+            .player
+            .host_window
+            .lock()
+            .map_err(|_| "播放器窗口锁异常".to_owned())?;
+        if host_guard.is_none() {
+            let win = VideoHostWindow::new(parent_hwnd)
+                .map_err(|e| format!("创建原生播放宿主窗口失败：{e}"))?;
+            *host_guard = Some(win);
+        }
+        let win = host_guard.as_ref().expect("just created");
+        win.show_and_fit_parent();
+        win.wid()
+    } else {
+        0
+    };
+
+    let db_for_cb = state.db.clone();
+    let last_saved = Arc::new(Mutex::new(Instant::now()));
+    state
+        .player
+        .controller
+        .set_state_callback(Some(Arc::new(move |snapshot: PlaybackState| {
+            if let Some(active_fid) = &snapshot.fid {
+                if snapshot.duration > 0.0 {
+                    let should_save = last_saved
+                        .lock()
+                        .map(|mut t| {
+                            if t.elapsed() >= Duration::from_secs(5) {
+                                *t = Instant::now();
+                                true
+                            } else {
+                                false
+                            }
+                        })
+                        .unwrap_or(false);
+                    if should_save {
+                        if let Ok(db) = db_for_cb.lock() {
+                            let _ = db.save_playback_progress(&PlaybackProgress {
+                                fid: active_fid.clone(),
+                                position_secs: snapshot.position,
+                                duration_secs: snapshot.duration,
+                                updated_at: now_epoch_secs(),
+                            });
+                        }
+                    }
+                }
+            }
+            let _ = on_state.send(snapshot);
+        })));
+
+    if let Ok(mut guard) = state.player.active_fid.lock() {
+        *guard = Some(fid.clone());
+    }
+    state.player.boss_active.store(false, Ordering::Relaxed);
+
+    state
+        .player
+        .controller
+        .load_stream(
+            &dll_path,
+            wid,
+            &fid,
+            &display_name,
+            &stream_url,
+            resume_secs,
+        )
+        .map_err(|e| {
+            state.player.hide_host_window();
+            format!("启动 libmpv 播放失败：{e}")
+        })
+}
+
+#[tauri::command]
+pub fn player_command(state: State<'_, AppState>, cmd: PlayerControlCommand) -> Result<(), String> {
+    if matches!(cmd, PlayerControlCommand::Stop) {
+        state.player.save_progress_snapshot(&state.db);
+        let _ = state.player.controller.execute(PlayerControlCommand::Stop);
+        if let Ok(mut guard) = state.player.active_fid.lock() {
+            *guard = None;
+        }
+        state.player.hide_host_window();
+        return Ok(());
+    }
+    state
+        .player
+        .controller
+        .execute(cmd)
+        .map_err(|e| format!("播放控制失败：{e}"))
+}
+
+#[tauri::command]
+pub fn set_boss_mode(state: State<'_, AppState>, active: bool) -> Result<(), String> {
+    state.player.boss_active.store(active, Ordering::Relaxed);
+    if active {
+        let _ = state
+            .player
+            .controller
+            .execute(PlayerControlCommand::SetPaused { paused: true });
+        let _ = state
+            .player
+            .controller
+            .execute(PlayerControlCommand::SetMuted { muted: true });
+        state.player.hide_host_window();
+    } else if state
+        .player
+        .active_fid
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .is_some()
+    {
+        state.player.show_host_window();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn launch_external_player(
+    state: State<'_, AppState>,
+    fid: String,
+    display_name: String,
+    ciphertext_size: u64,
+    custom_path: Option<String>,
+) -> Result<String, String> {
+    if !state.client.is_logged_in() {
+        return Err("尚未登录夸克网盘".to_owned());
+    }
+    if state.active_vault().is_none() {
+        return Err("尚未设置或解锁加密保险库".to_owned());
+    }
+    let url = state
+        .proxy
+        .stream_url(&fid, &display_name, ciphertext_size)
+        .map_err(|e| format!("生成回环播放地址失败：{e}"))?;
+    let fallback = state
+        .player
+        .external_player_path
+        .read()
+        .ok()
+        .and_then(|g| g.clone());
+    let chosen = custom_path.filter(|s| !s.trim().is_empty()).or(fallback);
+    spawn_external_player(&url, chosen.as_deref()).map_err(|e| format!("唤起外部播放器失败：{e}"))
+}
+
+#[tauri::command]
+pub fn set_external_player_path(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<PlayerRuntimeInfo, String> {
+    let trimmed = path.trim();
+    if let Ok(mut guard) = state.player.external_player_path.write() {
+        *guard = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        };
+    }
+    state
+        .db
+        .lock()
+        .map_err(|_| "数据库锁异常".to_owned())?
+        .set_setting(SETTING_EXTERNAL_PLAYER_PATH, trimmed)
+        .map_err(|e| format!("保存外部播放器路径失败：{e}"))?;
+    Ok(state.player.runtime_info())
+}
+
+#[tauri::command]
+pub fn set_anti_capture(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<PlayerRuntimeInfo, String> {
+    let _ = apply_main_anti_capture(&app, enabled)?;
+    state
+        .player
+        .anti_capture_enabled
+        .store(enabled, Ordering::Relaxed);
+    state
+        .db
+        .lock()
+        .map_err(|_| "数据库锁异常".to_owned())?
+        .set_setting(SETTING_ANTI_CAPTURE, if enabled { "true" } else { "false" })
+        .map_err(|e| format!("保存防截屏设置失败：{e}"))?;
+    Ok(state.player.runtime_info())
+}
+
+#[tauri::command]
+pub fn get_playback_progress(
+    state: State<'_, AppState>,
+    fid: String,
+) -> Result<Option<PlaybackProgress>, String> {
+    state
+        .db
+        .lock()
+        .map_err(|_| "数据库锁异常".to_owned())?
+        .get_playback_progress(&fid)
+        .map_err(|e| format!("读取续播进度失败：{e}"))
 }

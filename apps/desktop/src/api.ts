@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export interface AppInfo {
@@ -255,6 +255,123 @@ export function runStreamSpeedTest(fid: string, sampleBytes?: number): Promise<S
     fid,
     sampleBytes: sampleBytes ?? null,
   });
+}
+
+export interface TrackInfo {
+  id: number;
+  trackType: string;
+  title?: string | null;
+  lang?: string | null;
+  codec?: string | null;
+  selected: boolean;
+}
+
+export interface PlaybackState {
+  active: boolean;
+  fid?: string | null;
+  title?: string | null;
+  position: number;
+  duration: number;
+  paused: boolean;
+  buffering: boolean;
+  speed: number;
+  volume: number;
+  muted: boolean;
+  abLoopA?: number | null;
+  abLoopB?: number | null;
+  audioTracks: TrackInfo[];
+  subtitleTracks: TrackInfo[];
+  eofReached: boolean;
+  error?: string | null;
+}
+
+export interface PlayerRuntimeInfo {
+  status: string;
+  libraryPath?: string | null;
+  apiVersion?: string | null;
+  searchPaths: string[];
+  antiCaptureEnabled: boolean;
+  antiCaptureSupported: boolean;
+  externalPlayerPath?: string | null;
+}
+
+export type PlayerControlCommand =
+  | { type: "togglePause" }
+  | { type: "setPaused"; paused: boolean }
+  | { type: "seekAbsolute"; seconds: number }
+  | { type: "seekRelative"; delta: number }
+  | { type: "setSpeed"; speed: number }
+  | { type: "setVolume"; volume: number }
+  | { type: "setMuted"; muted: boolean }
+  | { type: "setAudioTrack"; id: number }
+  | { type: "setSubtitleTrack"; id: number }
+  | { type: "setAbLoopA"; seconds: number | null }
+  | { type: "setAbLoopB"; seconds: number | null }
+  | { type: "stop" };
+
+export function getPlayerStatus(): Promise<PlayerRuntimeInfo> {
+  return invoke<PlayerRuntimeInfo>("get_player_status");
+}
+
+export function setLibmpvPath(path: string): Promise<PlayerRuntimeInfo> {
+  return invoke<PlayerRuntimeInfo>("set_libmpv_path", { path });
+}
+
+export function downloadLibmpvLgpl(): Promise<PlayerRuntimeInfo> {
+  return invoke<PlayerRuntimeInfo>("download_libmpv_lgpl");
+}
+
+export function startPlayback(
+  fid: string,
+  displayName: string,
+  ciphertextSize: number,
+  onState: (state: PlaybackState) => void,
+): Promise<void> {
+  const channel = new Channel<PlaybackState>();
+  channel.onmessage = onState;
+  return invoke<void>("start_playback", {
+    fid,
+    displayName,
+    ciphertextSize,
+    onState: channel,
+  });
+}
+
+export function playerCommand(cmd: PlayerControlCommand): Promise<void> {
+  return invoke<void>("player_command", { cmd });
+}
+
+export function setBossMode(active: boolean): Promise<void> {
+  return invoke<void>("set_boss_mode", { active });
+}
+
+export function launchExternalPlayer(
+  fid: string,
+  displayName: string,
+  ciphertextSize: number,
+  customPath?: string,
+): Promise<string> {
+  return invoke<string>("launch_external_player", {
+    fid,
+    displayName,
+    ciphertextSize,
+    customPath: customPath ?? null,
+  });
+}
+
+export function setAntiCapture(enabled: boolean): Promise<PlayerRuntimeInfo> {
+  return invoke<PlayerRuntimeInfo>("set_anti_capture", { enabled });
+}
+
+export function formatTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "00:00";
+  const whole = Math.floor(seconds);
+  const h = Math.floor(whole / 3600);
+  const m = Math.floor((whole % 3600) / 60);
+  const s = whole % 60;
+  const mm = String(m).padStart(2, "0");
+  const ss = String(s).padStart(2, "0");
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
 export function formatBytes(bytes: number): string {

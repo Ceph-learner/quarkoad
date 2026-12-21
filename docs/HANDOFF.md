@@ -1,6 +1,6 @@
 # Handoff Guide
 
-## Current Status: M1 Complete (Awaiting Review & Tag `v0.1.0-m1`)
+## Current Status: M1 Complete (Tagged `v0.1.0-m1`)
 
 ### Completed in M1
 - Implemented modular `crates/vault-crypt` (`error`, `keys`, `eme`, `filename`, `stream`, `obscure`, `recovery`):

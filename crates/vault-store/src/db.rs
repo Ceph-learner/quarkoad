@@ -446,6 +446,20 @@ impl VaultDatabase {
             .execute("DELETE FROM app_settings WHERE key = ?1;", params![key])?;
         Ok(())
     }
+
+    /// Resets any upload tasks left in `running`/`queued`/`hashing` state to `paused` on startup.
+    pub fn reset_interrupted_upload_tasks(
+        &self,
+        updated_at: i64,
+    ) -> Result<usize, VaultStoreError> {
+        let changed = self.conn.execute(
+            "UPDATE upload_tasks
+             SET state = 'paused', updated_at = ?1
+             WHERE state IN ('running', 'queued', 'hashing');",
+            params![updated_at],
+        )?;
+        Ok(changed)
+    }
 }
 
 fn row_to_upload_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<UploadTaskRecord> {
@@ -471,4 +485,50 @@ fn row_to_upload_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<UploadTaskRec
         created_at: row.get(18)?,
         updated_at: row.get(19)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_interrupted_tasks_marks_active_queued_and_hashing_paused() {
+        let db = VaultDatabase::open_in_memory().unwrap();
+        let make = |id: &str, state: &str| UploadTaskRecord {
+            id: id.to_owned(),
+            local_path: "/a.mp4".to_owned(),
+            remote_parent_fid: "root".to_owned(),
+            remote_encrypted_name: "enc".to_owned(),
+            display_name: "a.mp4".to_owned(),
+            plaintext_size: 100,
+            ciphertext_size: 148,
+            initial_nonce_hex: "00".repeat(24),
+            task_id: None,
+            upload_id: None,
+            bucket: None,
+            obj_key: None,
+            auth_info: None,
+            callback_json: None,
+            part_size: 0,
+            state: state.to_owned(),
+            uploaded_bytes: 0,
+            error_message: None,
+            created_at: 1,
+            updated_at: 1,
+        };
+        db.upsert_upload_task(&make("t1", "queued")).unwrap();
+        db.upsert_upload_task(&make("t2", "running")).unwrap();
+        db.upsert_upload_task(&make("t3", "hashing")).unwrap();
+        db.upsert_upload_task(&make("t4", "completed")).unwrap();
+
+        let count = db.reset_interrupted_upload_tasks(99).unwrap();
+        assert_eq!(count, 3);
+        assert_eq!(db.get_upload_task("t1").unwrap().unwrap().state, "paused");
+        assert_eq!(db.get_upload_task("t2").unwrap().unwrap().state, "paused");
+        assert_eq!(db.get_upload_task("t3").unwrap().unwrap().state, "paused");
+        assert_eq!(
+            db.get_upload_task("t4").unwrap().unwrap().state,
+            "completed"
+        );
+    }
 }

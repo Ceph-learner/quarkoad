@@ -98,6 +98,7 @@ pub struct UploadPreResponse {
     pub bucket: String,
     pub obj_key: String,
     pub auth_info: String,
+    pub upload_url: String,
     pub callback_json: String,
     pub part_size: u64,
     pub finish: bool,

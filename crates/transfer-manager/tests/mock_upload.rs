@@ -70,6 +70,7 @@ async fn upload_pre(State(state): State<Arc<Mutex<MockOssState>>>) -> Json<Value
             "bucket": "test-bucket",
             "obj_key": "obj1",
             "auth_info": "auth-info-1",
+            "upload_url": "pds.quark.cn",
             "callback": { "callbackUrl": "https://callback.invalid" },
             "finish": false
         },
@@ -280,6 +281,20 @@ async fn streaming_upload_resume_retry_and_verification() {
         .enqueue_file(&src_path, "vault-root", &cipher)
         .expect("enqueue");
     assert_eq!(task.state, "queued");
+    assert_eq!(manager.recover_interrupted_tasks().unwrap(), 1);
+    assert_eq!(
+        manager.list_tasks().unwrap()[0].state,
+        "paused",
+        "interrupted queued task must recover to paused on startup"
+    );
+
+    let saw_hashing = Arc::new(Mutex::new(false));
+    let saw_hashing_cb = saw_hashing.clone();
+    let cb = Arc::new(move |view: transfer_manager::TransferTaskView| {
+        if view.state == "hashing" {
+            *saw_hashing_cb.lock().unwrap() = true;
+        }
+    });
 
     // Attempt 1: part 2 retries 503 twice and succeeds; part 3 fails permanently -> task fails cleanly.
     let err = manager
@@ -287,10 +302,14 @@ async fn streaming_upload_resume_retry_and_verification() {
             &task.id,
             cipher.clone(),
             VerifyMode::SampleHeaderAndTail,
-            None,
+            Some(cb),
         )
         .await
         .expect_err("part 3 fault should fail attempt 1");
+    assert!(
+        *saw_hashing.lock().unwrap(),
+        "Phase 1 must emit hashing state"
+    );
     assert!(matches!(err, TransferError::Quark(_)));
     assert_eq!(
         db.lock()

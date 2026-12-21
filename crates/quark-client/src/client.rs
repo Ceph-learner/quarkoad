@@ -1,7 +1,7 @@
 //! Async HTTP client for Quark Drive authentication, browsing, and PC download links.
 
 use std::sync::{Arc, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use qrcode::render::svg;
 use qrcode::QrCode;
@@ -79,6 +79,8 @@ impl QuarkClient {
         let http = Client::builder()
             .cookie_store(false)
             .user_agent(PC_USER_AGENT)
+            .connect_timeout(Duration::from_secs(20))
+            .read_timeout(Duration::from_secs(90))
             .build()?;
         Ok(Self {
             http,
@@ -492,6 +494,26 @@ impl QuarkClient {
         })
     }
 
+    /// Ensures a remote encrypted subfolder with decrypted name `plain_name` exists under `pdir_fid`.
+    pub async fn ensure_encrypted_dir(
+        &self,
+        pdir_fid: &str,
+        plain_name: &str,
+        cipher: &VaultCipher,
+    ) -> Result<String, QuarkClientError> {
+        let existing = self.list_decrypted_dir(pdir_fid, cipher).await?;
+        if let Some(dir) = existing
+            .into_iter()
+            .find(|e| e.is_dir && e.encrypted_valid && e.display_name == plain_name)
+        {
+            return Ok(dir.fid);
+        }
+        let encrypted = cipher
+            .encrypt_segment(plain_name)
+            .map_err(|e| QuarkClientError::InvalidResponse(format!("encrypt dir failed: {e}")))?;
+        self.create_dir(pdir_fid, &encrypted).await
+    }
+
     /// Renames a remote file or folder.
     pub async fn rename_file(&self, fid: &str, new_name: &str) -> Result<(), QuarkClientError> {
         let url = format!(
@@ -586,11 +608,27 @@ impl QuarkClient {
         &self.endpoints
     }
 
-    fn oss_object_url(&self, bucket: &str, obj_key: &str) -> String {
+    fn oss_object_url(&self, bucket: &str, upload_host: &str, obj_key: &str) -> String {
         let trimmed_key = obj_key.trim_start_matches('/');
         match &self.endpoints.oss_base_override {
             Some(base) => format!("{}/{bucket}/{trimmed_key}", base.trim_end_matches('/')),
-            None => format!("https://{bucket}.pds.quark.cn/{trimmed_key}"),
+            None => {
+                let host = upload_host
+                    .trim()
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://")
+                    .trim_end_matches('/');
+                let host = if host.is_empty() {
+                    "pds.quark.cn"
+                } else {
+                    host
+                };
+                if host.starts_with(&format!("{bucket}.")) {
+                    format!("https://{host}/{trimmed_key}")
+                } else {
+                    format!("https://{bucket}.{host}/{trimmed_key}")
+                }
+            }
         }
     }
 
@@ -638,6 +676,19 @@ impl QuarkClient {
             .and_then(Value::as_u64)
             .unwrap_or(4 * 1024 * 1024);
 
+        let upload_url = data
+            .get("upload_url")
+            .and_then(Value::as_str)
+            .map(|s| {
+                s.trim()
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://")
+                    .trim_end_matches('/')
+                    .to_owned()
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "pds.quark.cn".to_owned());
+
         Ok(UploadPreResponse {
             task_id: data
                 .get("task_id")
@@ -664,6 +715,7 @@ impl QuarkClient {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
+            upload_url,
             callback_json,
             part_size: part_size.max(1024),
             finish,
@@ -726,6 +778,7 @@ impl QuarkClient {
     pub async fn oss_put_part(
         &self,
         bucket: &str,
+        upload_host: &str,
         obj_key: &str,
         part_number: u32,
         upload_id: &str,
@@ -736,7 +789,7 @@ impl QuarkClient {
     ) -> Result<OssPartResult, QuarkClientError> {
         let url = format!(
             "{}?partNumber={part_number}&uploadId={}",
-            self.oss_object_url(bucket, obj_key),
+            self.oss_object_url(bucket, upload_host, obj_key),
             urlencoding_minimal(upload_id)
         );
         let mut headers = HeaderMap::new();
@@ -769,9 +822,6 @@ impl QuarkClient {
         let resp_headers = resp.headers().clone();
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
-            if status.as_u16() == 401 || status.as_u16() == 403 {
-                return Err(QuarkClientError::Unauthorized);
-            }
             return Err(QuarkClientError::Api {
                 code: i64::from(status.as_u16()),
                 message: truncate_body(&text),
@@ -802,6 +852,7 @@ impl QuarkClient {
     pub async fn oss_complete_multipart(
         &self,
         bucket: &str,
+        upload_host: &str,
         obj_key: &str,
         upload_id: &str,
         date_rfc1123: &str,
@@ -812,7 +863,7 @@ impl QuarkClient {
     ) -> Result<(), QuarkClientError> {
         let url = format!(
             "{}?uploadId={}",
-            self.oss_object_url(bucket, obj_key),
+            self.oss_object_url(bucket, upload_host, obj_key),
             urlencoding_minimal(upload_id)
         );
         let mut headers = HeaderMap::new();
@@ -846,9 +897,6 @@ impl QuarkClient {
             return Ok(());
         }
         let text = resp.text().await.unwrap_or_default();
-        if status.as_u16() == 401 || status.as_u16() == 403 {
-            return Err(QuarkClientError::Unauthorized);
-        }
         Err(QuarkClientError::Api {
             code: i64::from(status.as_u16()),
             message: truncate_body(&text),

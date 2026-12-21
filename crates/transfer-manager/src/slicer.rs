@@ -42,6 +42,17 @@ pub fn compute_encrypted_hashes_cancellable(
     initial_nonce: &[u8; NONCE_SIZE],
     cancel: &CancellationToken,
 ) -> Result<EncryptedFileHashes, TransferError> {
+    compute_encrypted_hashes_with_progress(local_path, cipher, initial_nonce, cancel, |_, _| {})
+}
+
+/// Computes encrypted MD5/SHA1 hashes while reporting `(processed_bytes, total_ciphertext_bytes)`.
+pub fn compute_encrypted_hashes_with_progress(
+    local_path: &Path,
+    cipher: &VaultCipher,
+    initial_nonce: &[u8; NONCE_SIZE],
+    cancel: &CancellationToken,
+    mut on_progress: impl FnMut(u64, u64),
+) -> Result<EncryptedFileHashes, TransferError> {
     let file = File::open(local_path)?;
     let plaintext_len = file.metadata()?.len();
     let expected_ct_len = ciphertext_size(plaintext_len);
@@ -51,6 +62,8 @@ pub fn compute_encrypted_hashes_cancellable(
     let mut md5 = Md5::new();
     let mut sha1 = Sha1::new();
     let mut total_read = 0u64;
+    let mut last_reported = 0u64;
+    const REPORT_INTERVAL_BYTES: u64 = 4 * 1024 * 1024;
 
     loop {
         if cancel.is_cancelled() {
@@ -63,6 +76,10 @@ pub fn compute_encrypted_hashes_cancellable(
         md5.update(&buf[..n]);
         sha1.update(&buf[..n]);
         total_read += n as u64;
+        if total_read.saturating_sub(last_reported) >= REPORT_INTERVAL_BYTES {
+            last_reported = total_read;
+            on_progress(total_read, expected_ct_len);
+        }
     }
 
     if total_read != expected_ct_len {
@@ -70,6 +87,7 @@ pub fn compute_encrypted_hashes_cancellable(
             "encrypted length mismatch: expected {expected_ct_len}, got {total_read}"
         )));
     }
+    on_progress(total_read, expected_ct_len);
 
     Ok(EncryptedFileHashes {
         plaintext_size: plaintext_len,

@@ -21,12 +21,16 @@ use crate::protocol::{
     build_complete_auth_meta, build_complete_multipart_xml, build_put_auth_meta,
     content_md5_base64, format_oss_date, RetryPolicy,
 };
-use crate::slicer::{compute_encrypted_hashes_cancellable, read_ciphertext_window};
+use crate::slicer::{compute_encrypted_hashes_with_progress, read_ciphertext_window};
 
 const DEFAULT_MAX_CONCURRENT: usize = 2;
 
 fn hash_ctx_setting_key(task_local_id: &str) -> String {
     format!("upload_hash_ctx:{task_local_id}")
+}
+
+fn upload_host_setting_key(task_local_id: &str) -> String {
+    format!("upload_host:{task_local_id}")
 }
 
 /// Post-upload cloud integrity check mode (local source file is NEVER deleted automatically).
@@ -187,6 +191,16 @@ impl TransferManager {
         Ok(record)
     }
 
+    /// Resets tasks interrupted by a previous crash/exit so they can be resumed.
+    pub fn recover_interrupted_tasks(&self) -> Result<usize, TransferError> {
+        let count = self
+            .db
+            .lock()
+            .map_err(|_| TransferError::InvalidTask("db mutex poisoned".to_owned()))?
+            .reset_interrupted_upload_tasks(now_epoch_secs())?;
+        Ok(count)
+    }
+
     /// Returns all persisted upload tasks as UI-ready view models.
     pub fn list_tasks(&self) -> Result<Vec<TransferTaskView>, TransferError> {
         let records = self
@@ -249,6 +263,7 @@ impl TransferManager {
             .map_err(|_| TransferError::InvalidTask("db mutex poisoned".to_owned()))?;
         db.delete_upload_task(id)?;
         let _ = db.delete_setting(&hash_ctx_setting_key(id));
+        let _ = db.delete_setting(&upload_host_setting_key(id));
         Ok(())
     }
 
@@ -400,21 +415,41 @@ impl TransferManager {
             if cancel.is_cancelled() {
                 return Err(TransferError::Paused);
             }
+            record.state = "hashing".to_owned();
+            record.updated_at = now_epoch_secs();
+            self.persist_task(&record, progress_cb, 0)?;
+
             let hash_path = local_path.clone();
             let hash_cipher = cipher.clone();
             let hash_cancel = cancel.clone();
+            let hash_cb = progress_cb.clone();
+            let mut hash_view_rec = record.clone();
+            let hash_started = Instant::now();
             let hashes = tokio::task::spawn_blocking(move || {
-                compute_encrypted_hashes_cancellable(
+                compute_encrypted_hashes_with_progress(
                     &hash_path,
                     &hash_cipher,
                     &initial_nonce,
                     &hash_cancel,
+                    |done, total| {
+                        if let Some(cb) = &hash_cb {
+                            let elapsed = hash_started.elapsed().as_secs_f64().max(0.001);
+                            let speed = (done as f64 / elapsed) as u64;
+                            hash_view_rec.ciphertext_size = total;
+                            hash_view_rec.uploaded_bytes = done;
+                            cb(TransferTaskView::from_record(hash_view_rec.clone(), speed));
+                        }
+                    },
                 )
             })
             .await
             .map_err(|e| TransferError::InvalidTask(format!("hash task join error: {e}")))??;
             record.plaintext_size = hashes.plaintext_size;
             record.ciphertext_size = hashes.ciphertext_size;
+            record.state = "running".to_owned();
+            record.uploaded_bytes = 0;
+            record.updated_at = now_epoch_secs();
+            self.persist_task(&record, progress_cb, 0)?;
 
             let pre = self
                 .client
@@ -468,6 +503,12 @@ impl TransferManager {
             record.callback_json = Some(pre.callback_json);
             record.part_size = pre.part_size.max(1024);
             record.updated_at = now_epoch_secs();
+            if !pre.upload_url.is_empty() {
+                if let Ok(db) = self.db.lock() {
+                    let _ =
+                        db.set_setting(&upload_host_setting_key(task_local_id), &pre.upload_url);
+                }
+            }
             self.persist_task(&record, progress_cb, 0)?;
         }
 
@@ -513,6 +554,14 @@ impl TransferManager {
             .and_then(|db| db.get_setting(&hash_ctx_setting_key(task_local_id)).ok())
             .flatten()
             .filter(|s| !s.is_empty());
+        let upload_host: String = self
+            .db
+            .lock()
+            .ok()
+            .and_then(|db| db.get_setting(&upload_host_setting_key(task_local_id)).ok())
+            .flatten()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "pds.quark.cn".to_owned());
 
         // Phase 2: stream encrypted ciphertext windows directly into OSS PUT parts.
         for part_number in 1..=total_parts {
@@ -546,6 +595,7 @@ impl TransferManager {
                     &task_id,
                     &auth_info,
                     &bucket,
+                    &upload_host,
                     &obj_key,
                     part_number,
                     &upload_id,
@@ -607,6 +657,7 @@ impl TransferManager {
         self.client
             .oss_complete_multipart(
                 &bucket,
+                &upload_host,
                 &obj_key,
                 &upload_id,
                 &date,
@@ -636,6 +687,7 @@ impl TransferManager {
         task_id: &str,
         auth_info: &str,
         bucket: &str,
+        upload_host: &str,
         obj_key: &str,
         part_number: u32,
         upload_id: &str,
@@ -660,6 +712,7 @@ impl TransferManager {
                 self.client
                     .oss_put_part(
                         bucket,
+                        upload_host,
                         obj_key,
                         part_number,
                         upload_id,
@@ -724,6 +777,7 @@ impl TransferManager {
         self.persist_task(record, progress_cb, 0)?;
         if let Ok(db) = self.db.lock() {
             let _ = db.delete_setting(&hash_ctx_setting_key(&record.id));
+            let _ = db.delete_setting(&upload_host_setting_key(&record.id));
         }
         Ok(remote_fid.to_owned())
     }

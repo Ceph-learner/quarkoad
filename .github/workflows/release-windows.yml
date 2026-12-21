@@ -4,10 +4,11 @@ on:
   push:
     tags:
       - "v*"
+      - "!*-m*"
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-nsis:
@@ -36,9 +37,39 @@ jobs:
       - name: Build Windows NSIS installer
         run: pnpm --dir apps/desktop tauri build --bundles nsis
 
+      - name: Locate NSIS installer and compute SHA-256
+        id: locate
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path target, apps/desktop/src-tauri/target -Recurse -Filter "Quarkoad_*_x64-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) {
+            throw "NSIS installer Quarkoad_*_x64-setup.exe not found"
+          }
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $exe.FullName).Hash.ToLower()
+          $shaFile = "$($exe.FullName).sha256"
+          "$hash  $($exe.Name)" | Set-Content -Path $shaFile -Encoding ascii
+          "exe_path=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "sha_path=$shaFile" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Found $($exe.FullName) ($($exe.Length) bytes), sha256=$hash"
+
       - name: Upload NSIS installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: quarkoad-windows-x64-nsis
-          path: target/release/bundle/nsis/Quarkoad_*_x64-setup.exe
+          path: |
+            ${{ steps.locate.outputs.exe_path }}
+            ${{ steps.locate.outputs.sha_path }}
           if-no-files-found: error
+
+      - name: Attach NSIS installer to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "Quarkoad $tag" --generate-notes
+          }
+          gh release upload $tag "${{ steps.locate.outputs.exe_path }}" "${{ steps.locate.outputs.sha_path }}" --clobber

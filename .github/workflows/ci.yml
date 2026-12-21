@@ -25,6 +25,14 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
 
+      - name: Install rclone v1.76.1 for interop tests
+        run: |
+          curl -fsSL https://downloads.rclone.org/v1.76.1/rclone-v1.76.1-linux-amd64.zip -o /tmp/rclone.zip
+          unzip -q /tmp/rclone.zip -d /tmp/rclone
+          sudo install -m 0755 /tmp/rclone/rclone-v1.76.1-linux-amd64/rclone /usr/local/bin/rclone
+          rm -rf /tmp/rclone /tmp/rclone.zip
+          rclone version
+
       - name: Test default workspace crates
         run: cargo test -- --test-threads=2
 

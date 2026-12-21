@@ -5,6 +5,16 @@ All notable changes to Quarkoad will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-21
+
+### Fixed
+- **Crash on drag-and-drop & resume**: replaced bare `tokio::spawn` calls inside synchronous Tauri commands (`enqueue_uploads`, `resume_upload_task`, `open_webview_login`, `download_libmpv_lgpl`) with `tauri::async_runtime::spawn` / `spawn_blocking` and converted `enqueue_uploads` to `async fn`.
+- **Stuck upload queue after restart**: reset interrupted `queued`/`running`/`hashing` tasks to `paused` on startup (`reset_interrupted_upload_tasks`), added `resume_all_uploads` button (`全部继续`), and emitted live progress updates during Phase 1 pre-flight hashing (`准备加密校验中`).
+- **Recursive folder upload & quoted Windows paths**: added recursive directory walking (`collect_upload_targets`, skipping symlinks & OS junk files), remote encrypted subfolder caching (`ensure_encrypted_dir`), automatic double-quote stripping for Explorer paths, and global drag-and-drop across all tabs.
+- **Quark OSS upload robustness**: added `connect_timeout`/`read_timeout`, honored `upload_pre`'s `data.upload_url` host (persisted per task), and surfaced real OSS HTTP `403` XML error details for retryability instead of collapsing them into generic `Unauthorized`.
+- **Crash diagnostics**: added `<app_data_dir>/crash.log` panic hook logger (never logs secrets).
+- **UI cleanup**: removed the verbose third-party license bullet card from the Settings & About page (license files remain intact in `THIRD_PARTY_NOTICES.md`, `LICENSE-MIT`, and `LICENSE-APACHE`).
+
 ## [0.1.0] - 2026-12-21
 
 ### Added

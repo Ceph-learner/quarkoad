@@ -1,6 +1,16 @@
 # Handoff Guide
 
-## Current Status: v0.1.0 Released (M0–M6 Complete, Tagged `v0.1.0`)
+## Current Status: v0.1.1 Bugfix Candidate (Awaiting Review & Tag `v0.1.1`)
+
+### Fixed in v0.1.1 (from Real Windows Feedback)
+- Fixed drag-and-drop & resume crash (`tokio::spawn` inside sync Tauri commands → `tauri::async_runtime::spawn` + `async fn enqueue_uploads`).
+- Fixed stuck queue on restart (`recover_interrupted_tasks` resets `queued`/`running`/`hashing` → `paused`), added `全部继续` button, and live Phase 1 `hashing` progress reporting.
+- Added recursive folder drag-and-drop / path upload (cached `ensure_encrypted_dir`, quote stripping, ignores symlinks & OS junk files) across all tabs.
+- Added `QuarkClient` timeouts, honored `upload_pre` `data.upload_url` host, and surfaced real OSS XML error messages on `403` instead of swallowing into `Unauthorized`.
+- Added non-secret panic logger `<app_data_dir>/crash.log`.
+- Removed verbose developer third-party notice bullet card from `AboutSettingsView.tsx` while keeping legal files in the repo and zip package.
+
+### Previous: v0.1.0 Released (M0–M6 Complete, Tagged `v0.1.0`)
 
 ### Completed in M6
 - Added compact release profile (`lto = "thin"`, `codegen-units = 1`, `strip = true`) in root `Cargo.toml` and Windows NSIS installer config (`installMode: "currentUser"`, `SimpChinese`/`English`) in `apps/desktop/src-tauri/tauri.conf.json`.

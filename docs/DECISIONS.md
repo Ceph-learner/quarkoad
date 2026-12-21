@@ -39,3 +39,15 @@
   - Generate random salts as 32 CSPRNG bytes encoded into 64 lowercase ASCII hex characters (256-bit entropy) so `password2` survives `rclone obscure` and `rclone.conf` UTF-8 round-trips losslessly.
   - Base32hex filename decoding accepts both lowercase and uppercase (`Translate`) while always emitting lowercase unpadded `0-9a-v` for Windows case-insensitive filesystem safety.
 - **Consequences**: Verified 100% byte-for-byte bidirectional compatibility with official `rclone v1.76.1` across both `base32` and `base64` modes, with and without custom salt.
+
+## ADR-005: Unified SQLite WAL Schema, Zero-Secret DB & `cookies_for_url` WebView Login Fallback
+
+- **Status**: Accepted (M2)
+- **Context**: Upload resume (`initial_nonce`, part `ETag`s), playback progress, and vault root metadata must survive restarts cleanly, while cookies (`__pus`, `__puus`), master password, and salt must stay isolated inside OS-protected storage (Windows Credential Manager / DPAPI). Additionally, Quark QR login may occasionally be blocked by account risk control.
+- **Decision**:
+  - Enable `PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;` in `vault-store` with 5 tables (`vault_profiles`, `upload_tasks`, `upload_parts`, `playback_progress`, `app_settings`) and cascade delete from `upload_tasks` to `upload_parts`.
+  - Keep all secrets strictly inside `CredentialStore` (`WindowsKeyringStore` on `cfg(windows)`, `MemoryCredentialStore` on non-Windows host).
+  - Manage Quark cookies deterministically via `CookieMap` (`cookie_store(false)` on `reqwest`) so `__puus` rotation via `Set-Cookie` triggers an immediate persistence hook into `CredentialStore` with redacted logging.
+  - Render QR codes as `data:image/svg+xml;charset=utf-8,...` inside `<img>` instead of `innerHTML`, keeping CSP strict (`img-src 'self' data: blob:`).
+  - Provide a secondary Tauri `WebviewWindow` opening `https://pan.quark.cn` and polling `cookies_for_url` for automatic cookie capture without requiring user F12 inspection.
+- **Consequences**: Clean separation of metadata vs secrets, verified Mock HTTP flows on Linux, and zero-F12 fallback login compiled for Windows MSVC.

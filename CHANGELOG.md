@@ -5,7 +5,14 @@ All notable changes to Quarkoad will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0-m1] - Unreleased
+## [0.1.0-m2] - Unreleased
+
+### Added
+- `crates/vault-store`: full SQLite WAL schema (`vault_profiles`, `upload_tasks`, `upload_parts`, `playback_progress`, `app_settings`) with zero secret storage, plus `WindowsKeyringStore` (`keyring` `windows-native` DPAPI) under `cfg(windows)`.
+- `crates/quark-client`: QR login with local SVG generation, `service_ticket` exchange, deterministic `CookieMap` with `__puus` rotation hook, tolerant SVIP/capacity parsing with PC->web fallback, `/VaultEnc` directory browsing with `VaultCipher` decryption, PC download link API, and `axum` Mock HTTP integration tests.
+- `apps/desktop`: dual-channel Tauri login (`start_qr_login`/`poll_qr_login` + `WebviewWindow::cookies_for_url` fallback), vault setup/unlock dialog, SVIP quota bar, breadcrumb navigation, and decrypted folder creation/browsing UI strictly using `ui-vault` semantic CSS tokens.
+
+## [0.1.0-m1] - 2026-12-21
 
 ### Added
 - `crates/vault-crypt`: full `rclone crypt` compatible encryption engine (`scrypt` KDF, `zeroize` key material, XSalsa20-Poly1305 64 KiB chunk streaming `EncryptingReader`, O(1) `Seek` `DecryptingReader`, `ciphertext_span_for_plaintext_range`, pure-Rust AES-256-EME `base32hex`/`base64url` filename encryption, `rclone obscure`/`reveal`, `rclone.conf` and Chinese offline recovery guide export).

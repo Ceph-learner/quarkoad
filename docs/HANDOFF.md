@@ -1,6 +1,12 @@
 # Handoff Guide
 
-## Current Status: M1 Complete (Tagged `v0.1.0-m1`)
+## Current Status: M2 Complete (Awaiting Review & Tag `v0.1.0-m2`)
+
+### Completed in M2
+- Implemented `crates/vault-store` SQLite WAL database (`vault_profiles`, `upload_tasks`, `upload_parts`, `playback_progress`, `app_settings`) and `WindowsKeyringStore` (`cfg(windows)` DPAPI).
+- Implemented `crates/quark-client`: QR login + local SVG, `CookieMap` with `__puus` rotation hook, tolerant SVIP/capacity models with PC→web fallback, `/VaultEnc` folder provisioning, decrypted directory browsing, PC download link request, and `axum` Mock HTTP tests.
+- Wired Tauri v2 dual-channel login commands (`start_qr_login`/`poll_qr_login` + `open_webview_login` using `WebviewWindow::cookies_for_url`), DPAPI persistence hooks, and decrypted directory commands.
+- Built SolidJS 1.9 `LoginDialog`, `VaultSetupDialog`, and `LibraryView` strictly using `ui-vault` tokens (zero hardcoded colors, `backdrop-filter` restricted to floating chrome/modals).
 
 ### Completed in M1
 - Implemented modular `crates/vault-crypt` (`error`, `keys`, `eme`, `filename`, `stream`, `obscure`, `recovery`):
@@ -25,15 +31,13 @@
 
 ### Verification Boundaries (Honest Status)
 - **Verified on Steam Deck (`x86_64` SteamOS 3.7.20)**:
-  - Toolchain binaries & `zig cc` linking against glibc `2.41`.
-  - Host Rust workspace checks (`cargo tree`, `cargo deny check licenses bans`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test -- --test-threads=2`).
-  - Frontend `tsc --noEmit` and `vite build`.
-  - Cross-compilation of `quarkoad.exe` for `x86_64-pc-windows-msvc` (PE32+ header check).
-- **NOT Yet Verified on Real Windows 10/11 Hardware**:
-  - Launching `quarkoad.exe` on Windows, WebView2 runtime rendering, transparent window composition, DPI scaling, and icon appearance.
-  - Windows Credential Manager / DPAPI `keyring` backend (lands in M2).
-  - Win32 HWND + `libmpv-2.dll` hardware decoding, seeking, anti-capture, and idle/4K memory budgets (lands in M5).
-  - Real Quark Drive API authentication / upload / download (lands in M2–M4).
+  - `vault-crypt` bidirectional compatibility with official `rclone v1.76.1`.
+  - `vault-store` WAL persistence & cascade deletes; `quark-client` Mock HTTP tests covering QR login, expiry, `__puus` rotation, member fallback, vault root creation, decrypted directory listing, and PC download links.
+  - Host `cargo deny`, `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, frontend `tsc --noEmit` + `vite build`, and Windows `x86_64-pc-windows-msvc` `cargo xwin check`.
+- **NOT Yet Verified on Real Windows Hardware / Live Quark Account**:
+  - Real Quark Drive QR scan / WebView2 `cookies_for_url` capture and real API field variations.
+  - Windows Credential Manager / DPAPI `keyring` persistence across process restarts.
+  - Transparent WebView2 rendering, icons, DPI scaling, and `libmpv-2.dll` playback (M5).
 
 ### Toolchain Locations & Rollback
 - Shared reusable tools: `~/.rustup`, `~/.cargo` (incl. `cargo-deny`), `/home/deck/deck-node/apps/zig-0.17.1`.
@@ -68,7 +72,6 @@ timeout 600s pnpm --dir apps/desktop tauri build --runner cargo-xwin --target x8
 - First-time `cargo xwin cache xwin --xwin-arch x86_64` takes ~19 minutes on Steam Deck because `cargo-xwin`'s vendored `xwin` splits solid LZX `.cab` payloads into 1 MiB parallel chunks, causing CPU-bound re-decompression while non-interactive output stays at `Downloading MSVC CRT...`. It is NOT hung and caches permanently in `/home/deck/workspace/.quarkoad-build/xwin/xwin/`.
 - `lld-link` emits harmless `LNK4099` warnings for missing `libcmt.amd64.pdb` / `libvcruntime.amd64.pdb` because `xwin` skips debug PDBs by default.
 
-### Next Steps (Milestone M2)
-- Implement `crates/vault-store` (SQLite WAL metadata + upload resume schema + Windows DPAPI `keyring` backend under `cfg(windows)`).
-- Implement `crates/quark-client` (QR login SVG generation, `getServiceTicketByQrcodeToken` polling, cookie rotation `__puus`, SVIP/quota query, `/VaultEnc` directory browsing) with Mock HTTP unit tests.
-- Add `apps/desktop` login modal & WebView `cookies_for_url` fallback + library browser UI.
+### Next Steps (Milestone M3)
+- Implement `crates/transfer-manager`: zero-temp-disk streaming encrypted multipart upload (`pre` → `update/hash` → `upload/auth` → OSS `PUT` → `CompleteMultipartUpload` XML → `upload/finish`), persisted `initial_nonce` & part `ETag` resume, exponential backoff retries, optional sampling/full verification, default NO auto-delete of local files.
+- Add Mock OSS HTTP server end-to-end tests and drag-and-drop transfer queue UI.

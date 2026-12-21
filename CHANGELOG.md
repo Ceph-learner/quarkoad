@@ -5,7 +5,14 @@ All notable changes to Quarkoad will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0-m2] - Unreleased
+## [0.1.0-m3] - Unreleased
+
+### Added
+- `crates/quark-client`: Quark Drive multipart upload APIs (`upload_pre`, `upload_update_hash`, `upload_auth`, `oss_put_part`, `oss_complete_multipart` accepting HTTP 200/203, `upload_finish`) and configurable `oss_base_override`.
+- `crates/transfer-manager`: zero-temp-disk streaming ciphertext MD5/SHA1 pre-hashing, O(1) seekable ciphertext window slicer, resumable OSS multipart uploads with persisted `initial_nonce` & part `ETag`s, `x-oss-hash-ctx` propagation, exponential backoff retry, and optional post-upload header+tail/full verification (never auto-deletes local source files).
+- `apps/desktop`: drag-and-drop transfer queue UI (`TransfersView`), manual path input fallback, pause/resume/remove controls, and verification mode selector.
+
+## [0.1.0-m2] - 2026-12-21
 
 ### Added
 - `crates/vault-store`: full SQLite WAL schema (`vault_profiles`, `upload_tasks`, `upload_parts`, `playback_progress`, `app_settings`) with zero secret storage, plus `WindowsKeyringStore` (`keyring` `windows-native` DPAPI) under `cfg(windows)`.

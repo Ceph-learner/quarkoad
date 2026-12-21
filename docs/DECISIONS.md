@@ -51,3 +51,15 @@
   - Render QR codes as `data:image/svg+xml;charset=utf-8,...` inside `<img>` instead of `innerHTML`, keeping CSP strict (`img-src 'self' data: blob:`).
   - Provide a secondary Tauri `WebviewWindow` opening `https://pan.quark.cn` and polling `cookies_for_url` for automatic cookie capture without requiring user F12 inspection.
 - **Consequences**: Clean separation of metadata vs secrets, verified Mock HTTP flows on Linux, and zero-F12 fallback login compiled for Windows MSVC.
+
+## ADR-006: O(1) Seekable Ciphertext Window Slicer & Resumable Multipart Uploads
+
+- **Status**: Accepted (M3)
+- **Context**: Quark Drive OSS multipart uploads require pre-computing ciphertext `MD5` / `SHA1` before uploading parts, and resumable uploads after restart must re-emit identical ciphertext bytes for any unfinished part without storing a full duplicate encrypted copy on disk.
+- **Decision**:
+  - Persist a CSPRNG 24-byte `initial_nonce` in SQLite `upload_tasks` at enqueue time so every chunk ciphertext is deterministic across retries and restarts.
+  - Stream plaintext through `EncryptingReader` in constant ~256 KiB RAM to compute ciphertext `MD5` / `SHA1` (`compute_encrypted_hashes`).
+  - Slice arbitrary unaligned multipart windows (`read_ciphertext_window`) via O(1) file seek + per-chunk `encrypt_chunk`, ensuring zero temporary encrypted files on disk.
+  - Propagate `x-oss-hash-ctx` from part N to part N+1 when returned by OSS, accept HTTP `200`/`203` on `CompleteMultipartUpload`, persist every part `ETag` immediately to SQLite, and retry transient failures with exponential backoff while never retrying `401 Unauthorized`.
+  - Never auto-delete local source files.
+- **Consequences**: Safe, resumable, zero-temp-disk encrypted uploads for arbitrarily large videos, verified end-to-end against a Mock OSS server.

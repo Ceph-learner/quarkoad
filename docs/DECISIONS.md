@@ -63,3 +63,15 @@
   - Propagate `x-oss-hash-ctx` from part N to part N+1 when returned by OSS, accept HTTP `200`/`203` on `CompleteMultipartUpload`, persist every part `ETag` immediately to SQLite, and retry transient failures with exponential backoff while never retrying `401 Unauthorized`.
   - Never auto-delete local source files.
 - **Consequences**: Safe, resumable, zero-temp-disk encrypted uploads for arbitrarily large videos, verified end-to-end against a Mock OSS server.
+
+## ADR-007: Dual-Layer Ciphertext-Only L1/L2 Cache & Seek-Preemptable Prefetching
+
+- **Status**: Accepted (M4)
+- **Context**: Smooth 4K video playback and instant seeking over encrypted cloud storage require bounded RAM (`< 150 MB` Rust backend), aggressive sequential prefetching, immediate cancellation when seeking far ahead/behind, and strict zero-plaintext-on-disk guarantees.
+- **Decision**:
+  - Bind `axum` exclusively to `127.0.0.1:0` with a per-launch 256-bit CSPRNG token (`/stream/{token}/{fid}`) verified in constant time; never log tokens or full stream URLs.
+  - Store **only** raw encrypted ciphertext chunks (`<= 65_552 B`) and 32-byte encrypted file headers (`hdr.enc`) in both L1 memory LRU (`64 MiB` default) and L2 disk LRU (`512 MiB` default, SHA-1 hashed `fid` subdirectories, atomic `.tmp` + `rename`, optional `clear_on_exit`). Plaintext exists exclusively inside transient bounded HTTP stream buffers.
+  - Coalesce upstream CDN Range fetches into contiguous `32`-chunk batches (`~2 MiB`) and cache Quark PC download links for 10 minutes with one automatic refresh on HTTP `401`/`403`/`410`.
+  - Preempt stale background prefetch tasks immediately via per-`fid` `CancellationToken` whenever a non-sequential seek occurs.
+  - Stream decrypted slices through a bounded `mpsc::channel(4)` using `futures-core` (`Stream`) and RAII active-stream guards so client disconnects terminate decryption promptly.
+- **Consequences**: Verified byte-exact HTTP 206 Ranges, seek preemption, L2 LRU eviction, zero plaintext video magic bytes (`ftyp`/`EBML`) on disk, and loopback decryption speed `>= 10 MB/s` against a local Mock CDN. Live Quark SVIP `>= 10 MB/s` streaming remains to be verified on real Windows hardware/account.

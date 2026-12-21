@@ -1,12 +1,17 @@
 # Handoff Guide
 
-## Current Status: M3 Complete (Tagged v0.1.0-m3)
+## Current Status: M4 Complete (Awaiting Review & Tag `v0.1.0-m4`)
+
+### Completed in M4
+- Implemented `crates/stream-proxy` (`error`, `cache`, `fetcher`, `server`, `lib`) with loopback-only `127.0.0.1:0` binding, constant-time 256-bit CSPRNG path token, RFC 9110 `HEAD`/`GET` `206 Partial Content` Range streaming, PC link cache with `401`/`403`/`410` refresh, batched ciphertext fetches (`32` chunks), `CancellationToken` seek preemption, L1 memory ciphertext LRU (`64 MiB` default), and L2 ciphertext-only disk LRU (`512 MiB` default, atomic writes, optional clear-on-exit).
+- Wired `stream-proxy` into Tauri (`AppState::initialize`, `RunEvent::Exit` shutdown/cleanup, 5 IPC commands) and added `DiagnosticsView` + per-file speed test / copy-stream-URL controls in `LibraryView`.
+- Added `crates/stream-proxy/tests/proxy_range.rs` verifying auth/token rejection, `HEAD`, 22 random `Range` requests byte-for-byte, `416`, 0-byte file, expired CDN link refresh, seek preemption, L2 LRU eviction cap, zero plaintext video headers (`ftyp`/`isom`/`EBML`) anywhere on disk, clear-on-exit, and `>= 10 MB/s` local loopback decryption speed.
 
 ### Completed in M3
-- Added Quark multipart upload endpoints and `oss_base_override` to `crates/quark-client`.
-- Implemented `crates/transfer-manager` (`error`, `slicer`, `protocol`, `manager`) with zero-temp-disk streaming ciphertext hashing, O(1) seekable window slicing, SQLite `ETag` resume, `x-oss-hash-ctx` propagation, exponential backoff retry, HTTP `200`/`203` completion, and optional post-upload Poly1305 verification.
-- Wired Tauri upload commands (`enqueue_uploads`, `list_upload_tasks`, `pause_upload_task`, `resume_upload_task`, `remove_upload_task`, `clear_completed_uploads`) and built SolidJS `TransfersView` with Tauri v2 drag-and-drop support.
-- Added Mock OSS integration tests verifying end-to-end encryption, zero temp files, HTTP `203` completion, `x-oss-hash-ctx` forwarding, 503 retry, fault injection + resume skipping completed parts, and CDN corruption detection.
+- Added Quark multipart upload endpoints, `OSS_USER_AGENT` header, and `oss_base_override` to `crates/quark-client`.
+- Implemented `crates/transfer-manager` (`error`, `slicer`, `protocol`, `manager`) with `spawn_blocking` offloaded zero-temp-disk streaming ciphertext hashing (cancellable), O(1) seekable window slicing, SQLite `ETag` & `x-oss-hash-ctx` resume, exponential backoff retry, HTTP `200`/`203` completion, and optional post-upload Poly1305 verification.
+- Wired Tauri upload commands (`enqueue_uploads`, `list_upload_tasks`, `pause_upload_task`, `resume_upload_task`, `remove_upload_task`, `clear_completed_uploads`) and built SolidJS `TransfersView` with reactive Tauri v2 drag-and-drop support.
+- Added Mock OSS integration tests verifying end-to-end encryption, zero temp files, HTTP `203` completion, `x-oss-user-agent`, persisted `x-oss-hash-ctx` across resume, 503 retry, fault injection + resume skipping completed parts, and CDN corruption detection.
 
 ### Completed in M2
 - Implemented `crates/vault-store` SQLite WAL database (`vault_profiles`, `upload_tasks`, `upload_parts`, `playback_progress`, `app_settings`) and `WindowsKeyringStore` (`cfg(windows)` DPAPI).
@@ -39,10 +44,11 @@
 - **Verified on Steam Deck (`x86_64` SteamOS 3.7.20)**:
   - `vault-crypt` bidirectional compatibility with official `rclone v1.76.1`.
   - `vault-store` WAL persistence & cascade deletes; `quark-client` Mock HTTP tests covering QR login, expiry, `__puus` rotation, member fallback, vault root creation, decrypted directory listing, and PC download links.
-  - `transfer-manager` Mock OSS tests verifying zero-temp-disk slicing, `ETag` resume, retry backoff, `x-oss-hash-ctx`, HTTP `203` complete, and Poly1305 sample verification.
+  - `transfer-manager` Mock OSS tests verifying zero-temp-disk slicing, `ETag` & `hash_ctx` resume, retry backoff, `x-oss-user-agent`, HTTP `203` complete, and Poly1305 sample verification.
+  - `stream-proxy` Mock CDN tests verifying loopback token auth, `HEAD`, 22 random `Range` responses, expired link refresh, seek preemption, L2 LRU eviction cap, zero plaintext video headers on disk, and `>= 10 MB/s` loopback decryption speed.
   - Host `cargo deny`, `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, frontend `tsc --noEmit` + `vite build`, and Windows `x86_64-pc-windows-msvc` `cargo xwin check`.
 - **NOT Yet Verified on Real Windows Hardware / Live Quark Account**:
-  - Real Quark Drive QR scan / WebView2 `cookies_for_url` capture and live 1 GB SVIP encrypted upload (incl. verifying whether production OSS requires `x-oss-hash-ctx` on part 2+ and exact callback JSON format).
+  - Real Quark Drive QR scan / WebView2 `cookies_for_url` capture, live 1 GB SVIP encrypted upload (incl. verifying whether production OSS requires `x-oss-hash-ctx` on part 2+ and exact callback JSON format), and live SVIP `>= 10 MB/s` CDN streaming.
   - Windows Credential Manager / DPAPI `keyring` persistence across process restarts.
   - Transparent WebView2 rendering, icons, DPI scaling, and `libmpv-2.dll` playback (M5).
 
@@ -79,6 +85,5 @@ timeout 600s pnpm --dir apps/desktop tauri build --runner cargo-xwin --target x8
 - First-time `cargo xwin cache xwin --xwin-arch x86_64` takes ~19 minutes on Steam Deck because `cargo-xwin`'s vendored `xwin` splits solid LZX `.cab` payloads into 1 MiB parallel chunks, causing CPU-bound re-decompression while non-interactive output stays at `Downloading MSVC CRT...`. It is NOT hung and caches permanently in `/home/deck/workspace/.quarkoad-build/xwin/xwin/`.
 - `lld-link` emits harmless `LNK4099` warnings for missing `libcmt.amd64.pdb` / `libvcruntime.amd64.pdb` because `xwin` skips debug PDBs by default.
 
-### Next Steps (Milestone M4)
-- Implement `crates/stream-proxy`: loopback-only `axum` HTTP server (`127.0.0.1:0` with CSPRNG 256-bit path token `/stream/<token>/<fid>`), full `HEAD`/`GET` + `HTTP 206 Partial Content`, L1 in-memory chunk cache (64 MiB default) + prefetch window with `CancellationToken` seek preemption, and L2 ciphertext-only LRU disk cache (512 MiB default, zero plaintext video headers ever written to disk).
-- Add speed diagnostic panel and random Range byte-exact verification tests.
+### Next Steps (Milestone M5)
+- Implement `crates/player-engine`: runtime `libloading` dynamic load of LGPL-2.1+ `libmpv-2.dll` (non-`v3`, ~250-line minimal C FFI without `bindgen`/`libclang`), Win32 child `HWND` beneath transparent WebView2, 10–15 Hz Tauri `Channel` state stream, playback speed/hold-`→` 2x/tracks/A-B loop/resume progress, external player handoff, boss key, Windows `WDA_EXCLUDEFROMCAPTURE` anti-capture toggle, missing-DLL guidance dialog, and `scripts/fetch-libmpv-lgpl.ps1`.

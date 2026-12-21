@@ -5,7 +5,13 @@ All notable changes to Quarkoad will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0-m3] - Unreleased
+## [0.1.0-m4] - Unreleased
+
+### Added
+- `crates/stream-proxy`: loopback-only `axum` HTTP `HEAD`/`GET` `206 Partial Content` decryption gateway with constant-time 256-bit per-launch token, RFC 9110 Range parsing, MIME inference, 10-minute PC download link cache with `401`/`403`/`410` auto-refresh, batched upstream fetches (`~2 MiB`), `CancellationToken` seek preemption, L1 memory ciphertext LRU (`64 MiB` default), L2 ciphertext-only disk LRU (`512 MiB` default, atomic writes, optional clear-on-exit), and loopback speed test runner.
+- `apps/desktop`: wired `stream-proxy` lifecycle into Tauri setup/exit, added `get_stream_url`, `get_proxy_diagnostics`, `update_cache_settings`, `clear_l2_cache`, `run_stream_speed_test`, built `DiagnosticsView` cache/diagnostics tab, and added speed test & copy-stream-URL actions on encrypted library items.
+
+## [0.1.0-m3] - 2026-12-21
 
 ### Added
 - `crates/quark-client`: Quark Drive multipart upload APIs (`upload_pre`, `upload_update_hash`, `upload_auth`, `oss_put_part`, `oss_complete_multipart` accepting HTTP 200/203, `upload_finish`) and configurable `oss_base_override`.

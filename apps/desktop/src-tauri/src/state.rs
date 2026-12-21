@@ -237,6 +237,7 @@ impl AppState {
         let player = Arc::new(PlayerManager::from_db(&db, app_data_dir));
         let db = Arc::new(Mutex::new(db));
         let transfers = TransferManager::new(client.clone(), db.clone());
+        let _ = transfers.recover_interrupted_tasks();
 
         Self {
             client,

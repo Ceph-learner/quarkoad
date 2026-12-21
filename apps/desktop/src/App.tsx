@@ -1,5 +1,7 @@
-import { createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
+  enqueueUploads,
   getAppInfo,
   getAuthStatus,
   getPlayerStatus,
@@ -15,6 +17,7 @@ import {
   type PlaybackState,
   type PlayerRuntimeInfo,
   type VaultProfile,
+  type VerifyMode,
 } from "./api";
 import AboutSettingsView from "./components/AboutSettingsView";
 import DiagnosticsView from "./components/DiagnosticsView";
@@ -77,6 +80,9 @@ export default function App() {
   const [showLibmpvSettings, setShowLibmpvSettings] = createSignal(false);
   const [uploadTargetFid, setUploadTargetFid] = createSignal("");
   const [uploadTargetLabel, setUploadTargetLabel] = createSignal("VaultEnc");
+  const [verifyMode, setVerifyMode] = createSignal<VerifyMode>("sampleHeaderAndTail");
+  const [isDragging, setIsDragging] = createSignal(false);
+  const [transfersRefreshNonce, setTransfersRefreshNonce] = createSignal(0);
 
   const [playingEntry, setPlayingEntry] = createSignal<DecryptedEntry | null>(null);
   const [playback, setPlayback] = createSignal<PlaybackState>(EMPTY_PLAYBACK);
@@ -164,6 +170,60 @@ export default function App() {
       setGlobalError(String(err));
     }
   };
+
+  const handleEnqueuePaths = async (paths: string[]): Promise<boolean> => {
+    if (paths.length === 0) return false;
+    const currentAuth = auth();
+    if (!currentAuth.loggedIn || !currentAuth.vaultUnlocked) {
+      setGlobalError("请先登录夸克网盘并解锁加密保险库后再上传");
+      setActiveTab("transfers");
+      return false;
+    }
+    setGlobalError("");
+    setActiveTab("transfers");
+    try {
+      const targetFid = uploadTargetFid() || currentAuth.vaultProfile?.vaultRootFid || "";
+      await enqueueUploads(paths, targetFid, verifyMode());
+      setTransfersRefreshNonce((n) => n + 1);
+      return true;
+    } catch (err) {
+      setGlobalError(String(err));
+      return false;
+    }
+  };
+
+  createEffect(() => {
+    if (!probe()?.ipcConnected) return;
+    let disposed = false;
+    let unlistenDrag: (() => void) | null = null;
+    try {
+      void getCurrentWebview()
+        .onDragDropEvent((event) => {
+          if (event.payload.type === "over" || event.payload.type === "enter") {
+            setIsDragging(true);
+          } else if (event.payload.type === "drop") {
+            setIsDragging(false);
+            void handleEnqueuePaths(event.payload.paths);
+          } else {
+            setIsDragging(false);
+          }
+        })
+        .then((fn) => {
+          if (disposed) {
+            fn();
+          } else {
+            unlistenDrag = fn;
+          }
+        })
+        .catch(() => undefined);
+    } catch {
+      // Browser preview fallback
+    }
+    onCleanup(() => {
+      disposed = true;
+      unlistenDrag?.();
+    });
+  });
 
   const handleLogout = async () => {
     try {
@@ -319,6 +379,12 @@ export default function App() {
         </header>
 
         <main class="content">
+          <Show when={isDragging() && activeTab() !== "transfers"}>
+            <div class="disclaimer" role="status">
+              松开鼠标即可将文件或文件夹加入加密上传队列（自动跳转到传输队列）
+            </div>
+          </Show>
+
           <Show when={globalError()}>
             <div class="banner-error" role="alert">
               {globalError()}
@@ -327,7 +393,7 @@ export default function App() {
 
           <Show when={activeTab() === "library"}>
             <section class="hero">
-              <span class="badge">v0.1.0</span>
+              <span class="badge">v0.1.1</span>
               <h1>个人隐私影音加密备份</h1>
               <p>
                 本地流式加密（rclone crypt 兼容），回环解密播放与密文 LRU 缓存。点击加密视频即可通过动态加载的 LGPL libmpv-2.dll 硬解播放，或一键唤起外部播放器。
@@ -377,6 +443,11 @@ export default function App() {
               auth={auth()}
               targetFid={uploadTargetFid() || auth().vaultProfile?.vaultRootFid || ""}
               targetLabel={uploadTargetLabel() || auth().vaultProfile?.vaultRootName || "VaultEnc"}
+              verifyMode={verifyMode()}
+              onVerifyModeChange={setVerifyMode}
+              isDragging={isDragging()}
+              refreshNonce={transfersRefreshNonce()}
+              onEnqueuePaths={handleEnqueuePaths}
             />
           </Show>
 
@@ -461,7 +532,7 @@ export default function App() {
 
         <footer class="footer-capsule">
           <div class="glass-capsule">
-            <span>Quarkoad v0.1.0</span>
+            <span>Quarkoad v0.1.1</span>
             <span>•</span>
             <span>零明文落盘设计</span>
             <span>•</span>

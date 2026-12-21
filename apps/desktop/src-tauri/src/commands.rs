@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
@@ -212,7 +213,7 @@ pub async fn open_webview_login(app: AppHandle) -> Result<(), String> {
         .map_err(|e| format!("无法打开网页登录窗口：{e}"))?;
 
     let app_handle = app.clone();
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
         let pan_url = match Url::parse("https://pan.quark.cn") {
             Ok(u) => u,
             Err(_) => return,
@@ -416,8 +417,106 @@ pub fn list_upload_tasks(state: State<'_, AppState>) -> Result<Vec<TransferTaskV
         .map_err(|e| format!("读取传输队列失败：{e}"))
 }
 
+struct LocalUploadTarget {
+    rel_dirs: Vec<String>,
+    file_path: PathBuf,
+}
+
+fn clean_input_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(trimmed)
+        .trim()
+        .to_owned()
+}
+
+fn is_ignored_junk_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "thumbs.db" | "desktop.ini" | ".ds_store"
+    )
+}
+
+fn walk_upload_dir(
+    dir: &Path,
+    rel_dirs: &[String],
+    out: &mut Vec<LocalUploadTarget>,
+) -> Result<(), String> {
+    let read_dir =
+        std::fs::read_dir(dir).map_err(|e| format!("无法读取文件夹（{}）：{e}", dir.display()))?;
+    let mut entries = Vec::new();
+    for entry in read_dir {
+        let entry = entry.map_err(|e| format!("读取目录项失败（{}）：{e}", dir.display()))?;
+        entries.push(entry.path());
+    }
+    entries.sort();
+
+    for path in entries {
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let mut next_rel = rel_dirs.to_vec();
+            next_rel.push(name.to_owned());
+            walk_upload_dir(&path, &next_rel, out)?;
+        } else if meta.is_file() && !is_ignored_junk_file(&path) {
+            out.push(LocalUploadTarget {
+                rel_dirs: rel_dirs.to_vec(),
+                file_path: path,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn collect_upload_targets(raw_paths: Vec<String>) -> Result<Vec<LocalUploadTarget>, String> {
+    let mut targets = Vec::new();
+    for raw in raw_paths {
+        let clean = clean_input_path(&raw);
+        if clean.is_empty() {
+            continue;
+        }
+        let path = PathBuf::from(&clean);
+        let meta = std::fs::metadata(&path)
+            .map_err(|e| format!("路径不存在或无法访问（{clean}）：{e}"))?;
+        if meta.is_file() {
+            targets.push(LocalUploadTarget {
+                rel_dirs: Vec::new(),
+                file_path: path,
+            });
+        } else if meta.is_dir() {
+            let root_name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let rel_prefix = root_name.into_iter().collect::<Vec<_>>();
+            let before = targets.len();
+            walk_upload_dir(&path, &rel_prefix, &mut targets)?;
+            if targets.len() == before {
+                return Err(format!("文件夹为空或没有可上传的文件：{clean}"));
+            }
+        } else {
+            return Err(format!("不支持的路径类型：{clean}"));
+        }
+    }
+    Ok(targets)
+}
+
 #[tauri::command]
-pub fn enqueue_uploads(
+pub async fn enqueue_uploads(
     app: AppHandle,
     state: State<'_, AppState>,
     paths: Vec<String>,
@@ -427,38 +526,77 @@ pub fn enqueue_uploads(
     if !state.client.is_logged_in() {
         return Err("尚未登录夸克网盘".to_owned());
     }
-    let vault = state
+    let mut vault = state
         .active_vault()
         .ok_or_else(|| "尚未设置或解锁加密保险库".to_owned())?;
-    let target_fid = if remote_parent_fid.trim().is_empty() {
-        vault.profile.vault_root_fid.clone()
-    } else {
-        remote_parent_fid
-    };
-    let mode = verify_mode.unwrap_or_default();
 
-    let mut created = Vec::new();
-    for raw_path in paths {
-        let trimmed = raw_path.trim();
-        if trimmed.is_empty() {
-            continue;
+    let mut base_fid = remote_parent_fid.trim().to_owned();
+    if base_fid.is_empty() || base_fid == "0" {
+        if vault.profile.vault_root_fid == "0" {
+            let root = state
+                .client
+                .ensure_vault_root(&vault.profile.vault_root_name)
+                .await
+                .map_err(|e| format!("获取网盘加密根目录失败：{e}"))?;
+            vault.profile.vault_root_fid = root.fid;
+            vault.profile.updated_at = now_epoch_secs();
+            if let Ok(db) = state.db.lock() {
+                let _ = db.save_vault_profile(&vault.profile);
+            }
+            if let Ok(mut guard) = state.vault.write() {
+                *guard = Some(vault.clone());
+            }
         }
+        base_fid = vault.profile.vault_root_fid.clone();
+    }
+
+    let targets = tauri::async_runtime::spawn_blocking(move || collect_upload_targets(paths))
+        .await
+        .map_err(|e| format!("扫描文件列表失败：{e}"))??;
+    if targets.is_empty() {
+        return Err("未找到可上传的文件或文件夹".to_owned());
+    }
+
+    let mode = verify_mode.unwrap_or_default();
+    let mut dir_cache: HashMap<(String, String), String> = HashMap::new();
+    let mut created = Vec::new();
+
+    for target in targets {
+        let mut parent_fid = base_fid.clone();
+        for dir_name in &target.rel_dirs {
+            let key = (parent_fid.clone(), dir_name.clone());
+            let next_fid = if let Some(cached) = dir_cache.get(&key) {
+                cached.clone()
+            } else {
+                let fid = state
+                    .client
+                    .ensure_encrypted_dir(&parent_fid, dir_name, &vault.cipher)
+                    .await
+                    .map_err(|e| format!("创建远程加密目录失败（{dir_name}）：{e}"))?;
+                dir_cache.insert(key, fid.clone());
+                fid
+            };
+            parent_fid = next_fid;
+        }
+
         let rec = state
             .transfers
-            .enqueue_file(&PathBuf::from(trimmed), &target_fid, &vault.cipher)
-            .map_err(|e| format!("加入上传队列失败（{trimmed}）：{e}"))?;
+            .enqueue_file(&target.file_path, &parent_fid, &vault.cipher)
+            .map_err(|e| format!("加入上传队列失败（{}）：{e}", target.file_path.display()))?;
         let task_id = rec.id.clone();
         created.push(TransferTaskView::from_record(rec, 0));
 
         let manager = state.transfers.clone();
         let cipher = vault.cipher.clone();
         let app_handle = app.clone();
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let cb_app = app_handle.clone();
             let cb = Arc::new(move |view: TransferTaskView| {
                 let _ = cb_app.emit_to("main", "transfer-updated", view);
             });
-            let _ = manager.run_task(&task_id, cipher, mode, Some(cb)).await;
+            if let Err(err) = manager.run_task(&task_id, cipher, mode, Some(cb)).await {
+                tracing::warn!(task_id = %task_id, error = %err, "upload task stopped");
+            }
         });
     }
     Ok(created)
@@ -489,14 +627,57 @@ pub fn resume_upload_task(
     let cipher = vault.cipher;
     let mode = verify_mode.unwrap_or_default();
     let app_handle = app.clone();
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
         let cb_app = app_handle.clone();
         let cb = Arc::new(move |view: TransferTaskView| {
             let _ = cb_app.emit_to("main", "transfer-updated", view);
         });
-        let _ = manager.run_task(&task_id, cipher, mode, Some(cb)).await;
+        if let Err(err) = manager.run_task(&task_id, cipher, mode, Some(cb)).await {
+            tracing::warn!(task_id = %task_id, error = %err, "resumed upload task stopped");
+        }
     });
     Ok(())
+}
+
+#[tauri::command]
+pub fn resume_all_uploads(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    verify_mode: Option<VerifyMode>,
+) -> Result<usize, String> {
+    if !state.client.is_logged_in() {
+        return Err("尚未登录夸克网盘".to_owned());
+    }
+    let vault = state
+        .active_vault()
+        .ok_or_else(|| "尚未设置或解锁加密保险库".to_owned())?;
+    let tasks = state
+        .transfers
+        .list_tasks()
+        .map_err(|e| format!("读取传输队列失败：{e}"))?;
+    let mode = verify_mode.unwrap_or_default();
+    let mut count = 0usize;
+
+    for task in tasks {
+        if task.state != "paused" && task.state != "failed" {
+            continue;
+        }
+        count += 1;
+        let task_id = task.id;
+        let manager = state.transfers.clone();
+        let cipher = vault.cipher.clone();
+        let app_handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let cb_app = app_handle.clone();
+            let cb = Arc::new(move |view: TransferTaskView| {
+                let _ = cb_app.emit_to("main", "transfer-updated", view);
+            });
+            if let Err(err) = manager.run_task(&task_id, cipher, mode, Some(cb)).await {
+                tracing::warn!(task_id = %task_id, error = %err, "resumed upload task stopped");
+            }
+        });
+    }
+    Ok(count)
 }
 
 #[tauri::command]
@@ -728,7 +909,7 @@ pub async fn download_libmpv_lgpl(state: State<'_, AppState>) -> Result<PlayerRu
         .map_err(|e| format!("读取下载内容失败：{e}"))?;
     std::fs::write(&archive_path, &bytes).map_err(|e| format!("写入压缩包失败：{e}"))?;
 
-    let extract_res = tokio::task::spawn_blocking({
+    let extract_res = tauri::async_runtime::spawn_blocking({
         let archive = archive_path.clone();
         let out_dir = target_dir.clone();
         move || extract_libmpv_archive(&archive, &out_dir)

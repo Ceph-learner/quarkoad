@@ -1,13 +1,12 @@
 import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   clearCompletedUploads,
-  enqueueUploads,
   formatBytes,
   listUploadTasks,
   onTransferUpdated,
   pauseUploadTask,
   removeUploadTask,
+  resumeAllUploads,
   resumeUploadTask,
   type AuthStatusPayload,
   type TransferTaskView,
@@ -19,10 +18,16 @@ interface TransfersViewProps {
   auth: AuthStatusPayload;
   targetFid: string;
   targetLabel: string;
+  verifyMode: VerifyMode;
+  onVerifyModeChange: (mode: VerifyMode) => void;
+  isDragging: boolean;
+  refreshNonce: number;
+  onEnqueuePaths: (paths: string[]) => Promise<boolean>;
 }
 
 const STATE_LABELS: Record<string, string> = {
   queued: "排队中",
+  hashing: "准备加密校验中",
   running: "加密上传中",
   paused: "已暂停",
   completed: "已完成",
@@ -31,9 +36,7 @@ const STATE_LABELS: Record<string, string> = {
 
 export default function TransfersView(props: TransfersViewProps) {
   const [tasks, setTasks] = createSignal<TransferTaskView[]>([]);
-  const [verifyMode, setVerifyMode] = createSignal<VerifyMode>("sampleHeaderAndTail");
   const [manualPath, setManualPath] = createSignal("");
-  const [isDragging, setIsDragging] = createSignal(false);
   const [error, setError] = createSignal("");
 
   const refresh = async () => {
@@ -45,20 +48,15 @@ export default function TransfersView(props: TransfersViewProps) {
     }
   };
 
-  const enqueuePaths = async (paths: string[]) => {
-    if (paths.length === 0) return;
-    if (!props.auth.loggedIn || !props.auth.vaultUnlocked) {
-      setError("请先登录夸克网盘并解锁加密保险库");
-      return;
+  const hasResumable = () => tasks().some((t) => t.state === "paused" || t.state === "failed");
+
+  createEffect(() => {
+    // Re-run whenever IPC connects or a global drop finishes.
+    const nonce = props.refreshNonce;
+    if (props.ipcConnected && nonce >= 0) {
+      void refresh();
     }
-    setError("");
-    try {
-      await enqueueUploads(paths, props.targetFid, verifyMode());
-      await refresh();
-    } catch (err) {
-      setError(String(err));
-    }
-  };
+  });
 
   onMount(() => {
     void refresh();
@@ -87,55 +85,24 @@ export default function TransfersView(props: TransfersViewProps) {
     });
   });
 
-  createEffect(() => {
-    if (!props.ipcConnected) return;
-    let disposed = false;
-    let unlistenDrag: (() => void) | null = null;
-    try {
-      void getCurrentWebview()
-        .onDragDropEvent((event) => {
-          if (event.payload.type === "over" || event.payload.type === "enter") {
-            setIsDragging(true);
-          } else if (event.payload.type === "drop") {
-            setIsDragging(false);
-            void enqueuePaths(event.payload.paths);
-          } else {
-            setIsDragging(false);
-          }
-        })
-        .then((fn) => {
-          if (disposed) {
-            fn();
-          } else {
-            unlistenDrag = fn;
-          }
-        })
-        .catch(() => undefined);
-    } catch {
-      // Browser preview fallback
-    }
-
-    onCleanup(() => {
-      disposed = true;
-      unlistenDrag?.();
-    });
-  });
-
   const handleManualSubmit = async (e: Event) => {
     e.preventDefault();
     const path = manualPath().trim();
     if (!path) return;
-    await enqueuePaths([path]);
-    setManualPath("");
+    setError("");
+    const ok = await props.onEnqueuePaths([path]);
+    if (ok) {
+      setManualPath("");
+    }
   };
 
   return (
     <section class="library-wrap">
-      <div class={isDragging() ? "card dropzone dropzone-active" : "card dropzone"}>
+      <div class={props.isDragging ? "card dropzone dropzone-active" : "card dropzone"}>
         <span class="card-label">上传目标目录：{props.targetLabel || "VaultEnc"}</span>
-        <h3>将本地视频拖拽到窗口即可实时流式加密上传</h3>
+        <h3>将视频文件或整个文件夹拖到窗口即可实时流式加密上传</h3>
         <p class="dialog-hint">
-          零等大临时文件占用硬盘；每个分片使用持久化初始 Nonce 与 ETag 支持断点续传。上传完成后绝不自动删除本地源文件。
+          支持单文件、多文件和递归文件夹（自动保留并加密子目录结构）。零等大临时文件占用硬盘，支持断点续传；上传完成后绝不自动删除本地源文件。
         </p>
 
         <form class="inline-form dropzone-form" onSubmit={handleManualSubmit}>
@@ -143,7 +110,7 @@ export default function TransfersView(props: TransfersViewProps) {
             type="text"
             value={manualPath()}
             onInput={(e) => setManualPath(e.currentTarget.value)}
-            placeholder="也可输入本地视频绝对路径（如 D:\Videos\demo.mp4）"
+            placeholder={'也可粘贴文件或文件夹路径（支持带双引号，如 "D:\\Videos\\合集"）'}
           />
           <button type="submit" class="btn-primary" disabled={!props.ipcConnected}>
             加入加密上传
@@ -154,28 +121,41 @@ export default function TransfersView(props: TransfersViewProps) {
           <div class="segmented" role="group" aria-label="上传后校验策略">
             <button
               type="button"
-              class={verifyMode() === "sampleHeaderAndTail" ? "active" : ""}
-              onClick={() => setVerifyMode("sampleHeaderAndTail")}
+              class={props.verifyMode === "sampleHeaderAndTail" ? "active" : ""}
+              onClick={() => props.onVerifyModeChange("sampleHeaderAndTail")}
             >
               首尾抽样校验（推荐）
             </button>
             <button
               type="button"
-              class={verifyMode() === "full" ? "active" : ""}
-              onClick={() => setVerifyMode("full")}
+              class={props.verifyMode === "full" ? "active" : ""}
+              onClick={() => props.onVerifyModeChange("full")}
             >
               全量校验
             </button>
             <button
               type="button"
-              class={verifyMode() === "none" ? "active" : ""}
-              onClick={() => setVerifyMode("none")}
+              class={props.verifyMode === "none" ? "active" : ""}
+              onClick={() => props.onVerifyModeChange("none")}
             >
               不校验
             </button>
           </div>
 
           <div class="toolbar-actions">
+            <Show when={hasResumable()}>
+              <button
+                type="button"
+                class="btn-primary"
+                onClick={() =>
+                  void resumeAllUploads(props.verifyMode)
+                    .then(() => refresh())
+                    .catch((err) => setError(String(err)))
+                }
+              >
+                全部继续
+              </button>
+            </Show>
             <button type="button" class="btn-secondary" onClick={() => void refresh()}>
               刷新队列
             </button>
@@ -205,7 +185,7 @@ export default function TransfersView(props: TransfersViewProps) {
         fallback={
           <div class="card empty-state">
             <h3>暂无传输任务</h3>
-            <p>将视频文件拖入本窗口，或输入本地路径加入加密上传队列。</p>
+            <p>将视频文件或文件夹拖入窗口任意位置，或粘贴路径加入加密上传队列。</p>
           </div>
         }
       >
@@ -219,7 +199,13 @@ export default function TransfersView(props: TransfersViewProps) {
                     <span class="badge">{STATE_LABELS[task.state] ?? task.state}</span>
                   </div>
                   <div class="toolbar-actions">
-                    <Show when={task.state === "running" || task.state === "queued"}>
+                    <Show
+                      when={
+                        task.state === "running" ||
+                        task.state === "queued" ||
+                        task.state === "hashing"
+                      }
+                    >
                       <button
                         type="button"
                         class="btn-secondary"
@@ -237,7 +223,7 @@ export default function TransfersView(props: TransfersViewProps) {
                         type="button"
                         class="btn-primary"
                         onClick={() =>
-                          void resumeUploadTask(task.id, verifyMode())
+                          void resumeUploadTask(task.id, props.verifyMode)
                             .then(() => refresh())
                             .catch((err) => setError(String(err)))
                         }

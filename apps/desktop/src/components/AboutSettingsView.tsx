@@ -153,7 +153,7 @@ export default function AboutSettingsView(props: AboutSettingsViewProps) {
       <section class="card">
         <span class="card-label">运行时诊断</span>
         <div class="diag-row">
-          <span>版本：{props.appInfo?.version ?? "0.1.0"}</span>
+          <span>版本：{props.appInfo?.version ?? "0.1.1"}</span>
           <span>
             平台：{props.appInfo?.os ?? "-"} / {props.appInfo?.arch ?? "-"}
           </span>
@@ -161,30 +161,6 @@ export default function AboutSettingsView(props: AboutSettingsViewProps) {
           <span>本地库：{props.appInfo?.storeReady ? "SQLite WAL 就绪" : "未连接"}</span>
           <span>播放内核：{props.appInfo?.playerBackend ?? "-"}</span>
         </div>
-      </section>
-
-      <section class="card">
-        <span class="card-label">第三方许可与 LGPL-2.1+ 动态链接说明</span>
-        <ul class="notice-list">
-          <li>
-            本项目以 <strong>MIT OR Apache-2.0</strong> 双协议开源，并通过 CI <code>cargo deny</code> 门禁阻断 GPL / AGPL / SSPL / BUSL 传染性 Rust 依赖。
-          </li>
-          <li>
-            <strong>libmpv-2.dll（LGPL-2.1+）</strong>：取自 <code>zhongfly/mpv-winbuild</code> 非 <code>v3</code> 的 <code>mpv-dev-lgpl-x86_64-*.7z</code> 构建，通过 <code>libloading</code> 运行时动态加载，不静态链接。用户可随时用任意 ABI 兼容的 LGPL 构建替换程序旁边的 <code>libmpv-2.dll</code>。
-          </li>
-          <li>
-            上游源码地址：mpv（https://github.com/mpv-player/mpv）、FFmpeg（https://ffmpeg.org/download.html）、Windows 构建脚本（https://github.com/zhongfly/mpv-winbuild）、LGPL-2.1 协议全文（https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html）。
-          </li>
-          <li>
-            参考规范：<code>rclone/rclone</code>（MIT）、<code>rfjakob/eme</code>（MIT）、<code>lich0821/QuarkPan</code>（MIT）、<code>ihmily/QuarkPanTool</code>（Apache-2.0）、<code>abcdlsj/zoet</code>（MIT）。
-          </li>
-          <li>
-            设计 Token 来自 <code>ui-vault</code> 白名单条目：<code>sty-dark-glass-tech</code>（Apache-2.0）与 <code>sty-lenso-glass</code>（MIT）。
-          </li>
-          <li>
-            Quarkoad 原创图标及界面不引用任何夸克官方标识。
-          </li>
-        </ul>
       </section>
     </section>
   );

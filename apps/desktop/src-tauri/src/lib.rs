@@ -1,18 +1,50 @@
 mod commands;
 mod state;
 
+use std::io::Write;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::{Manager, WindowEvent};
 use vault_store::VaultDatabase;
 
 use crate::state::AppState;
 
+fn install_crash_logger(app_data_dir: Option<PathBuf>) {
+    let log_path = app_data_dir.map(|d| d.join("crash.log"));
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(path) = &log_path {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                let loc = info
+                    .location()
+                    .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                    .unwrap_or_else(|| "unknown".to_owned());
+                let _ = writeln!(file, "[{ts}] PANIC at {loc}: {info}");
+            }
+        }
+        prev(info);
+    }));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir().ok();
+            install_crash_logger(app_data_dir.clone());
             let db = match &app_data_dir {
                 Some(dir) => VaultDatabase::open(dir.join("quarkoad.db"))
                     .or_else(|_| VaultDatabase::open_in_memory())?,
@@ -48,6 +80,7 @@ pub fn run() {
             commands::enqueue_uploads,
             commands::pause_upload_task,
             commands::resume_upload_task,
+            commands::resume_all_uploads,
             commands::remove_upload_task,
             commands::clear_completed_uploads,
             commands::get_stream_url,

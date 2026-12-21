@@ -65,7 +65,7 @@ export interface DecryptedEntry {
 
 const FALLBACK_INFO: AppInfo = {
   name: "Quarkoad",
-  version: "0.1.0",
+  version: "0.1.1",
   os: "browser-preview",
   arch: "unknown",
   cryptChunkBytes: 65536,
@@ -167,6 +167,10 @@ export function pauseUploadTask(taskId: string): Promise<void> {
 
 export function resumeUploadTask(taskId: string, verifyMode: VerifyMode): Promise<void> {
   return invoke<void>("resume_upload_task", { taskId, verifyMode });
+}
+
+export function resumeAllUploads(verifyMode: VerifyMode): Promise<number> {
+  return invoke<number>("resume_all_uploads", { verifyMode });
 }
 
 export function removeUploadTask(taskId: string): Promise<void> {

@@ -2527,8 +2527,10 @@ name = "player-engine"
 version = "0.1.0"
 dependencies = [
  "libloading 0.8.9",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
- "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2652,7 +2654,10 @@ version = "0.1.0"
 dependencies = [
  "player-engine",
  "quark-client",
+ "raw-window-handle",
+ "reqwest 0.12.28",
  "serde",
+ "serde_json",
  "stream-proxy",
  "tauri",
  "tauri-build",

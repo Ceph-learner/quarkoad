@@ -1,6 +1,6 @@
 # Handoff Guide
 
-## Current Status: v0.1.1 Bugfix Candidate (Awaiting Review & Tag `v0.1.1`)
+## Current Status: v0.1.1 Released (Tagged `v0.1.1`)
 
 ### Fixed in v0.1.1 (from Real Windows Feedback)
 - Fixed drag-and-drop & resume crash (`tokio::spawn` inside sync Tauri commands → `tauri::async_runtime::spawn` + `async fn enqueue_uploads`).

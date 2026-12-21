@@ -16,12 +16,12 @@
 
 ## 2. 下载哪个文件？
 
-打开 [Releases 下载页面](https://github.com/Ceph-learner/quarkoad/releases/tag/v0.1.0)，你会看到两个程序：
+打开 [Releases 下载页面（最新版）](https://github.com/Ceph-learner/quarkoad/releases/latest)，你会看到两个程序：
 
 | 文件名 | 大小 | 适合谁？ | 区别 |
 | :--- | :--- | :--- | :--- |
-| **`Quarkoad-v0.1.0-windows-x64-portable.zip`** | 约 45 MB | **小白首选！推荐下载这个** | 绿色解压即用，已经把播放器内核（`libmpv-2.dll`）一起打包好了，不用安装、不用再下组件 |
-| `Quarkoad_0.1.0_x64-setup.exe` | 约 4 MB | 喜欢传统安装向导的人 | 只包含主程序，体积很小；第一次点播放时，按弹窗提示点一下「一键下载」补齐播放器即可 |
+| **`Quarkoad-v0.1.1-windows-x64-portable.zip`** | 约 46 MB | **小白首选！推荐下载这个** | 绿色解压即用，已经把播放器内核（`libmpv-2.dll`）一起打包好了，不用安装、不用再下组件 |
+| `Quarkoad_0.1.1_x64-setup.exe` | 约 4 MB | 喜欢传统安装向导的人 | 只包含主程序，体积很小；第一次点播放时，按弹窗提示点一下「一键下载」补齐播放器即可 |
 
 - 另外还有 `SHA256SUMS.txt` / `.sha256`：用来核对下载文件有没有损坏的小文本，普通用户不用管。
 
@@ -77,7 +77,7 @@
 
 ### 4.4 传输队列（加密上传视频）
 
-把本地视频文件**直接拖到软件窗口里**，或者在输入框填视频路径点 **加入加密上传** 就行。
+把本地视频文件**或整个文件夹直接拖到软件窗口任意位置**，或者在输入框粘贴路径（带双引号也可以）点 **加入加密上传** 就行。
 
 > **放心**：上传完成后，Quarkoad **绝对不会**自动删除你电脑里的原视频！想删的话必须你自己去删。
 
@@ -182,7 +182,7 @@ pnpm --dir apps/desktop run build
 bash scripts/package-portable-zip.sh
 ```
 
-输出文件：`dist/Quarkoad-v0.1.0-windows-x64-portable.zip`。
+输出文件：`dist/Quarkoad-v0.1.1-windows-x64-portable.zip`。
 
 Windows 安装向导（NSIS）通过 `.github/workflows/release-windows.yml` 在 `windows-latest` 自动构建并附加至对应 Release。
 

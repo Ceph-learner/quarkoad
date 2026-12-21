@@ -53,3 +53,8 @@ uuid = { version = "1", features = ["v4"] }
 zeroize = { version = "1", features = ["derive"] }
 libloading = "0.8"
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

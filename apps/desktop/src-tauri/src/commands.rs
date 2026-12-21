@@ -27,6 +27,16 @@ use crate::state::{
     SETTING_LIBMPV_PATH,
 };
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryBundlePayload {
+    pub rclone_conf: String,
+    pub guide_zh: String,
+    pub remote_name: String,
+    pub filename_encoding: String,
+    pub default_export_dir: Option<String>,
+}
+
 const LOGIN_WINDOW_LABEL: &str = "quark-login";
 
 #[derive(Debug, Clone, Serialize)]
@@ -1013,4 +1023,92 @@ pub fn get_playback_progress(
         .map_err(|_| "数据库锁异常".to_owned())?
         .get_playback_progress(&fid)
         .map_err(|e| format!("读取续播进度失败：{e}"))
+}
+
+fn build_recovery_bundle(
+    state: &AppState,
+    remote_name: Option<String>,
+    upstream_remote: Option<String>,
+) -> Result<RecoveryBundlePayload, String> {
+    let vault = state
+        .active_vault()
+        .ok_or_else(|| "尚未解锁加密保险库，请先设置或解锁保险库".to_owned())?;
+    let password = state
+        .credentials
+        .get_secret(KEY_VAULT_PASSWORD)
+        .map_err(|e| format!("读取系统凭据管理器失败：{e}"))?
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "系统凭据管理器中未找到主密码，请重新解锁保险库".to_owned())?;
+    let salt = state
+        .credentials
+        .get_secret(KEY_VAULT_SALT)
+        .ok()
+        .flatten()
+        .filter(|s| !s.is_empty());
+
+    let remote = remote_name
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "quarkoad_vault".to_owned());
+    let upstream = upstream_remote
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| r"D:\VaultEnc".to_owned());
+    let encoding = parse_encoding(&vault.profile.filename_encoding);
+
+    // NEVER log password, salt, or exported rclone.conf contents.
+    let rclone_conf =
+        vault_crypt::export_rclone_conf(&remote, &upstream, &password, salt.as_deref(), encoding)
+            .map_err(|e| format!("生成 rclone.conf 失败：{e}"))?;
+    let guide_zh = vault_crypt::export_recovery_guide_zh(&remote, encoding);
+    let default_export_dir = state
+        .player
+        .app_data_dir
+        .as_ref()
+        .map(|d| d.join("recovery").to_string_lossy().into_owned());
+
+    Ok(RecoveryBundlePayload {
+        rclone_conf,
+        guide_zh,
+        remote_name: remote,
+        filename_encoding: encoding.rclone_name().to_owned(),
+        default_export_dir,
+    })
+}
+
+#[tauri::command]
+pub fn generate_recovery_bundle(
+    state: State<'_, AppState>,
+    remote_name: Option<String>,
+    upstream_remote: Option<String>,
+) -> Result<RecoveryBundlePayload, String> {
+    build_recovery_bundle(&state, remote_name, upstream_remote)
+}
+
+#[tauri::command]
+pub fn save_recovery_bundle_files(
+    state: State<'_, AppState>,
+    target_dir: String,
+    remote_name: Option<String>,
+    upstream_remote: Option<String>,
+) -> Result<Vec<String>, String> {
+    let trimmed = target_dir.trim();
+    if trimmed.is_empty() {
+        return Err("请填写要保存恢复包的本地文件夹路径".to_owned());
+    }
+    let bundle = build_recovery_bundle(&state, remote_name, upstream_remote)?;
+    let dir = PathBuf::from(trimmed);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建目标目录失败：{e}"))?;
+
+    let conf_path = dir.join("rclone.conf");
+    let guide_path = dir.join("Quarkoad-离线恢复说明书.md");
+    std::fs::write(&conf_path, &bundle.rclone_conf)
+        .map_err(|e| format!("写入 rclone.conf 失败：{e}"))?;
+    std::fs::write(&guide_path, &bundle.guide_zh)
+        .map_err(|e| format!("写入离线恢复说明书失败：{e}"))?;
+
+    Ok(vec![
+        conf_path.to_string_lossy().into_owned(),
+        guide_path.to_string_lossy().into_owned(),
+    ])
 }

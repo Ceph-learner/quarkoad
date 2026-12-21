@@ -363,6 +363,40 @@ export function setAntiCapture(enabled: boolean): Promise<PlayerRuntimeInfo> {
   return invoke<PlayerRuntimeInfo>("set_anti_capture", { enabled });
 }
 
+export function setExternalPlayerPath(path: string): Promise<PlayerRuntimeInfo> {
+  return invoke<PlayerRuntimeInfo>("set_external_player_path", { path });
+}
+
+export interface RecoveryBundlePayload {
+  rcloneConf: string;
+  guideZh: string;
+  remoteName: string;
+  filenameEncoding: string;
+  defaultExportDir?: string | null;
+}
+
+export function generateRecoveryBundle(
+  remoteName?: string,
+  upstreamRemote?: string,
+): Promise<RecoveryBundlePayload> {
+  return invoke<RecoveryBundlePayload>("generate_recovery_bundle", {
+    remoteName: remoteName ?? null,
+    upstreamRemote: upstreamRemote ?? null,
+  });
+}
+
+export function saveRecoveryBundleFiles(
+  targetDir: string,
+  remoteName?: string,
+  upstreamRemote?: string,
+): Promise<string[]> {
+  return invoke<string[]>("save_recovery_bundle_files", {
+    targetDir,
+    remoteName: remoteName ?? null,
+    upstreamRemote: upstreamRemote ?? null,
+  });
+}
+
 export function formatTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "00:00";
   const whole = Math.floor(seconds);

@@ -65,6 +65,8 @@ pub fn run() {
             commands::set_external_player_path,
             commands::set_anti_capture,
             commands::get_playback_progress,
+            commands::generate_recovery_bundle,
+            commands::save_recovery_bundle_files,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Quarkoad desktop application");

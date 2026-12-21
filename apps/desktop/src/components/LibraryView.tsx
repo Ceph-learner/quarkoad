@@ -19,6 +19,7 @@ interface LibraryViewProps {
   auth: AuthStatusPayload;
   onOpenLogin: () => void;
   onOpenVaultSetup: () => void;
+  onOpenRecoveryExport: () => void;
   onLogout: () => void;
   onUploadToFolder: (fid: string, label: string) => void;
   onPlayEntry: (entry: DecryptedEntry) => void;
@@ -177,6 +178,11 @@ export default function LibraryView(props: LibraryViewProps) {
             <button type="button" class="btn-secondary" onClick={props.onOpenVaultSetup}>
               {props.auth.vaultUnlocked ? "保险库设置" : "解锁保险库"}
             </button>
+            <Show when={props.auth.vaultUnlocked}>
+              <button type="button" class="btn-secondary" onClick={props.onOpenRecoveryExport}>
+                导出恢复包
+              </button>
+            </Show>
             <button type="button" class="btn-ghost" onClick={props.onLogout}>
               退出登录
             </button>

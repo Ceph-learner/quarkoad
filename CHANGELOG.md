@@ -5,7 +5,15 @@ All notable changes to Quarkoad will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0-m5] - Unreleased
+## [0.1.0] - 2026-12-21
+
+### Added
+- Emergency recovery export dialog (`RecoveryExportDialog`) and Tauri commands (`generate_recovery_bundle`, `save_recovery_bundle_files`) exporting standard `rclone.conf` and plain-Chinese offline recovery guide.
+- Full Settings & About view (`AboutSettingsView`) with `libmpv-2.dll` management, external player path configuration, Windows anti-capture toggle, recovery export trigger, runtime diagnostics, complete third-party notices, LGPL-2.1+ dynamic linking & replacement notice, and unofficial Quark/Alibaba disclaimer.
+- Compact release profile (`lto = "thin"`, `codegen-units = 1`, `strip = true`), Windows NSIS installer metadata in `tauri.conf.json`, and `scripts/package-portable-zip.sh` generating `dist/Quarkoad-v0.1.0-windows-x64-portable.zip`.
+- Complete `README.md` and Windows real-machine acceptance matrix in `docs/HANDOFF.md`.
+
+## [0.1.0-m5] - 2026-12-21
 
 ### Added
 - `crates/player-engine`: runtime `libloading` loader & minimal self-contained `libmpv` v2 C FFI (cross-checked against API v2.7 `client.h`), Win32 child `HWND` host window beneath transparent WebView2, `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` anti-capture toggle, DLL discovery, JSON track parsing, throttled ~12.5 Hz playback state callback, and external player launcher (PotPlayer/MPV/VLC).

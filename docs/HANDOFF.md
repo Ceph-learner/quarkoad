@@ -1,9 +1,21 @@
 # Handoff Guide
 
-## Current Status: M5 Complete (Tagged v0.1.0-m5)
+## Current Status: M6 Complete (Awaiting Final Review & Tag `v0.1.0`)
+
+### Completed in M6
+- Added compact release profile (`lto = "thin"`, `codegen-units = 1`, `strip = true`) in root `Cargo.toml` and Windows NSIS installer config (`installMode: "currentUser"`, `SimpChinese`/`English`) in `apps/desktop/src-tauri/tauri.conf.json`.
+- Implemented emergency recovery export commands (`generate_recovery_bundle`, `save_recovery_bundle_files`) and `RecoveryExportDialog` (exporting standard `rclone.conf` + plain-Chinese offline recovery guide with one-click copy/save).
+- Replaced inline About view with complete `AboutSettingsView` (`设置与关于` tab): prominent unofficial Quark/Alibaba disclaimer, `libmpv-2.dll` management, custom external player path, Windows anti-capture toggle, recovery export button, runtime diagnostics, full third-party attributions, and LGPL-2.1+ dynamic linking & replacement notice.
+- Added executable `scripts/package-portable-zip.sh` and generated the deliverable Windows portable package:
+  - Zip path: `/home/deck/workspace/antigravity/夸克网盘/dist/Quarkoad-v0.1.0-windows-x64-portable.zip` (`46 MiB`, SHA-256: `638206f129bd7fa4126c4373687ae8d8ee369776734ed6cd57a2b9cef03eb75b`)
+  - Core binary `quarkoad.exe`: `15,182,336` bytes (`14.48 MiB`, `< 15 MiB` budget **passed**), PE32+ `x86_64` (`0x8664`/`0x020b`)
+  - Dynamic runtime `libmpv-2.dll`: `103,630,336` bytes (`98.83 MiB`), non-`v3` LGPL-2.1+ (`zhongfly/mpv-winbuild` `2026-12-20-git-ec87451370`), PE32+ `x86_64` DLL
+  - Included docs/helpers: `THIRD_PARTY_NOTICES.md`, `README.md`, `LICENSE-MIT`, `LICENSE-APACHE`, `fetch-libmpv-lgpl.ps1`
+  - Frontend production bundle: JS `87.82 kB` (gzip `28.51 kB`), CSS `30.72 kB` (gzip `5.18 kB`)
+- Finalized `README.md`, `CHANGELOG.md`, and this handoff acceptance table.
 
 ### Completed in M5
-- Implemented `crates/player-engine` (`error`, `models`, `ffi`, `win32`, `player`, `lib`): minimal self-contained `libmpv` v2 C FFI via `libloading` (zero `bindgen`/`libclang`, cross-checked against extracted LGPL `include/mpv/client.h` v2.7), Win32 child `HWND` positioned at `HWND_BOTTOM`, `WDA_EXCLUDEFROMCAPTURE` anti-capture, DLL discovery, track-list parsing, throttled ~12.5 Hz event loop, and external player handoff.
+- Implemented `crates/player-engine` (`error`, `models`, `ffi`, `win32`, `player`, `lib`): minimal self-contained `libmpv` v2 C FFI via `libloading` (zero `bindgen`/`libclang`, cross-checked against extracted LGPL `include/mpv/client.h` v2.7, Windows `c_ulong` ABI fix), Win32 child `HWND` positioned at `HWND_BOTTOM`, `WDA_EXCLUDEFROMCAPTURE` anti-capture, DLL discovery, track-list parsing, portable `start` resume property, throttled ~12.5 Hz event loop, and external player handoff.
 - Wired 10 player Tauri commands, resize forwarding (`WindowEvent::Resized`), and graceful progress/player/proxy teardown (`RunEvent::Exit`).
 - Built SolidJS `PlayerOverlay` (transparent center stage, floating glass top bar & bottom capsule, hold-`→` temporary `2.0x`, tracks, A-B loop, resume progress, Boss Key `F9`/`Ctrl+Shift+B`) and `MissingLibmpvDialog`, plus `scripts/fetch-libmpv-lgpl.ps1`.
 - Downloaded and verified non-`v3` LGPL `libmpv-2.dll` (`zhongfly/mpv-winbuild` `2026-12-20-ec87451370`, 99 MB, PE32+ `0x8664` DLL) strictly inside `/home/deck/workspace/.quarkoad-build/mpv-lgpl/` (outside Git).
@@ -101,5 +113,24 @@ timeout 600s pnpm --dir apps/desktop tauri build --runner cargo-xwin --target x8
 - First-time `cargo xwin cache xwin --xwin-arch x86_64` takes ~19 minutes on Steam Deck because `cargo-xwin`'s vendored `xwin` splits solid LZX `.cab` payloads into 1 MiB parallel chunks, causing CPU-bound re-decompression while non-interactive output stays at `Downloading MSVC CRT...`. It is NOT hung and caches permanently in `/home/deck/workspace/.quarkoad-build/xwin/xwin/`.
 - `lld-link` emits harmless `LNK4099` warnings for missing `libcmt.amd64.pdb` / `libvcruntime.amd64.pdb` because `xwin` skips debug PDBs by default.
 
-### Next Steps (Milestone M6)
-- Implement emergency recovery export UI (`rclone.conf` + Chinese guide), full Settings & About page (third-party notices, LGPL `libmpv` replacement notice, unofficial disclaimer), NSIS installer config, `scripts/package-portable-zip.sh` producing `dist/Quarkoad-v0.1.0-windows-x64-portable.zip`, final README/HANDOFF acceptance table, and release tag `v0.1.0`.
+### Windows Real-Machine Acceptance Table (`v0.1.0`)
+
+| Check Item | Target | Deck Status | Windows Real-Machine Status |
+| :--- | :--- | :--- | :--- |
+| Core binary size (`quarkoad.exe`, excl. DLL) | `< 15 MiB` | **Verified** (`14.48 MiB`, PE32+ `0x8664`) | Ready to launch |
+| LGPL `libmpv-2.dll` (non-`v3`) | Valid PE32+ DLL, dynamic load | **Verified** (`98.83 MiB`, `2026-12-20`) | Pending Windows load check |
+| `rclone crypt` bidirectional interop | 100% byte-exact vs `rclone v1.76.1` | **Verified** (all boundary sizes, CN names, seeks) | Optional offline `rclone.conf` check |
+| License & ban gate (`cargo deny`) | Zero GPL/AGPL/SSPL/BUSL | **Verified** (`bans ok, licenses ok`) | N/A |
+| Idle resident RAM (excl. shared WebView2) | `< 60 MB` | Cannot measure Linux→Windows | **Pending Windows check** |
+| 4K playback Rust backend RAM | `< 150 MB` | Cannot measure Linux→Windows | **Pending Windows check** |
+| Credential Manager / DPAPI persistence | Cookies, password, salt survive restart | Mock/Memory tested only | **Pending Windows check** |
+| Live Quark QR / WebView2 `cookies_for_url` login | Zero-F12 login + `__puus` auto-refresh | Mock HTTP tested only | **Pending Windows + account check** |
+| Real 1 GB SVIP encrypted upload | Zero temp disk, resume, verify, no source delete | Mock OSS tested (`x-oss-hash-ctx`, `203`) | **Pending Windows + SVIP check** |
+| Live SVIP CDN streaming throughput | `>= 10 MB/s` sustained | Mock CDN release `>= 10 MB/s` (`0.98s`/4 MiB) | **Pending Windows + SVIP check** |
+| Win32 child `HWND` + GPU `hwdec` + `< 1.5s` seek | Smooth transparent glass HUD | Cross-compiled only | **Pending Windows check** |
+| `WDA_EXCLUDEFROMCAPTURE` anti-capture & Boss Key `F9` | Black/excluded in capture, instant hide/mute | Cross-compiled only | **Pending Windows check** |
+| Clean process teardown | Zero orphan `quarkoad.exe` on exit | Graceful hooks implemented | **Pending Windows check** |
+
+### Next Steps (Post-`v0.1.0`)
+- Copy `dist/Quarkoad-v0.1.0-windows-x64-portable.zip` to a Windows 10/11 `x86_64` PC, unzip, run `quarkoad.exe`, and walk through the acceptance table above.
+- Record any live Quark API field differences (especially OSS `x-oss-hash-ctx` and `callback` response format) and tag subsequent patch releases as needed.

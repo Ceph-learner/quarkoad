@@ -1,6 +1,6 @@
 # Handoff Guide
 
-## Current Status: M6 Complete (Awaiting Final Review & Tag `v0.1.0`)
+## Current Status: v0.1.0 Released (M0–M6 Complete, Tagged `v0.1.0`)
 
 ### Completed in M6
 - Added compact release profile (`lto = "thin"`, `codegen-units = 1`, `strip = true`) in root `Cargo.toml` and Windows NSIS installer config (`installMode: "currentUser"`, `SimpChinese`/`English`) in `apps/desktop/src-tauri/tauri.conf.json`.

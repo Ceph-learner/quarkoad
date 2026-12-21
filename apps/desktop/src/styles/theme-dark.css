@@ -1,0 +1,174 @@
+/* 由 ui-vault 生成，请勿手改；改参数请改 recipe 或 --set 后重新导出。 */
+/* 来源：sty-dark-glass-tech */
+/* 环境：纯 CSS：backdrop-filter 需要 Chrome 76+/Safari 9+；linear() 弹簧近似需要 Chrome 113+/Safari 17.2+（旧浏览器自动退回线性）。 */
+/* 归属：色值与材质参数取自 kirodotdev/KiroCrew（Apache-2.0，commit 9a6308f）的 theme-palettes.css / liquid-glass.css / design-tokens.css；本文件为整理与重写。 */
+:root {
+  --color-bg: #19161D;
+  --color-bg-accent: #1C1922;
+  --color-bg-elevated: #211D25;
+  --color-bg-hover: #28242E;
+  --color-card: #211D25;
+  --color-card-fg: #F2F1F4;
+  --color-text: #DCDADF;
+  --color-text-strong: #F2F1F4;
+  --color-muted: #938F9B;
+  --color-border: #352F3D;
+  --color-border-strong: #4A464F;
+  --color-accent: #8E48FF;
+  --color-accent-fg: #FFFFFF;
+  --color-accent-hover: #9F63FF;
+  --color-accent-subtle: rgba(178, 127, 255, 0.16);
+  --color-accent-glow: rgba(142, 72, 255, 0.3);
+  --color-ring: var(--color-accent);
+  --color-success: #008543;
+  --color-warning: #E0B94D;
+  --color-danger: #F94359;
+  --color-info: #6F9AE0;
+  --glass-tint-ultrathin: rgba(34, 33, 37, 0.3);
+  --glass-tint-thin: rgba(30, 30, 34, 0.4);
+  --glass-tint-regular: rgba(28, 28, 32, 0.5);
+  --glass-tint-thick: rgba(26, 27, 31, 0.6);
+  --glass-tint-ultrathick: rgba(24, 25, 30, 0.78);
+  --glass-frost-ultrathin: 2px;
+  --glass-frost-thin: 4px;
+  --glass-frost-regular: 8px;
+  --glass-frost-thick: 14px;
+  --glass-frost-ultrathick: 28px;
+  --glass-band: rgba(255, 255, 255, 0.22);
+  --glass-edge: rgba(255, 255, 255, 0.14);
+  --glass-hairline: rgba(0, 0, 0, 0.5);
+  --glass-saturate: 1.4;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-full: 9999px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --font-family-sans: "Space Grotesk", -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif;
+  --font-family-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-size-xs: 12px;
+  --font-size-sm: 13px;
+  --font-size-md: 14px;
+  --font-size-lg: 16px;
+  --font-size-xl: 20px;
+  --font-size-2xl: 28px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+  --shadow-sm: 0px 1px 2px 0px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0px 4px 12px 0px rgba(0, 0, 0, 0.35), 0px 0px 0px 1px rgba(255, 255, 255, 0.02);
+  --shadow-lg: 0px 12px 28px 0px rgba(0, 0, 0, 0.45), 0px 1px 2px 0px rgba(0, 0, 0, 0.3);
+  --motion-duration-fast: 160ms;
+  --motion-duration-enter: 220ms;
+  --motion-duration-exit: 260ms;
+  --motion-duration-reduced: 180ms;
+  --motion-easing-out: cubic-bezier(0, 0, 0.58, 1);
+  --motion-easing-exit: cubic-bezier(0.4, 0, 1, 1);
+  --motion-easing-layout: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* theme=light */
+[data-theme="light"] {
+  --color-bg: #F7F6FA;
+  --color-bg-accent: #F1EFF6;
+  --color-bg-elevated: #FFFFFF;
+  --color-bg-hover: #EEECF3;
+  --color-card: #FFFFFF;
+  --color-card-fg: #1C1922;
+  --color-text: #2B2733;
+  --color-text-strong: #14121A;
+  --color-muted: #5F5A69;
+  --color-border: #DCD7E5;
+  --color-border-strong: #B9B2C7;
+  --color-accent: #7C3AED;
+  --color-accent-fg: #FFFFFF;
+  --color-accent-hover: #6D28D9;
+  --color-accent-subtle: rgba(124, 58, 237, 0.1);
+  --color-accent-glow: rgba(124, 58, 237, 0.18);
+  --color-ring: var(--color-accent);
+  --color-success: #0E7A43;
+  --color-warning: #8A5B00;
+  --color-danger: #C81E3C;
+  --color-info: #2F6BC4;
+  --glass-tint-ultrathin: rgba(255, 255, 255, 0.45);
+  --glass-tint-thin: rgba(255, 255, 255, 0.55);
+  --glass-tint-regular: rgba(255, 255, 255, 0.65);
+  --glass-tint-thick: rgba(255, 255, 255, 0.78);
+  --glass-tint-ultrathick: rgba(255, 255, 255, 0.9);
+  --glass-band: rgba(255, 255, 255, 0.75);
+  --glass-edge: rgba(255, 255, 255, 0.85);
+  --glass-hairline: rgba(20, 12, 30, 0.1);
+  --shadow-sm: 0px 1px 2px 0px rgba(24, 16, 32, 0.08);
+  --shadow-md: 0px 4px 12px 0px rgba(24, 16, 32, 0.1), 0px 0px 0px 1px rgba(255, 255, 255, 0.6);
+  --shadow-lg: 0px 12px 28px 0px rgba(24, 16, 32, 0.16), 0px 1px 2px 0px rgba(24, 16, 32, 0.08);
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]):not([data-theme="high-contrast"]):not([data-theme="light"]) {
+    --color-bg: #F7F6FA;
+    --color-bg-accent: #F1EFF6;
+    --color-bg-elevated: #FFFFFF;
+    --color-bg-hover: #EEECF3;
+    --color-card: #FFFFFF;
+    --color-card-fg: #1C1922;
+    --color-text: #2B2733;
+    --color-text-strong: #14121A;
+    --color-muted: #5F5A69;
+    --color-border: #DCD7E5;
+    --color-border-strong: #B9B2C7;
+    --color-accent: #7C3AED;
+    --color-accent-fg: #FFFFFF;
+    --color-accent-hover: #6D28D9;
+    --color-accent-subtle: rgba(124, 58, 237, 0.1);
+    --color-accent-glow: rgba(124, 58, 237, 0.18);
+    --color-ring: var(--color-accent);
+    --color-success: #0E7A43;
+    --color-warning: #8A5B00;
+    --color-danger: #C81E3C;
+    --color-info: #2F6BC4;
+    --glass-tint-ultrathin: rgba(255, 255, 255, 0.45);
+    --glass-tint-thin: rgba(255, 255, 255, 0.55);
+    --glass-tint-regular: rgba(255, 255, 255, 0.65);
+    --glass-tint-thick: rgba(255, 255, 255, 0.78);
+    --glass-tint-ultrathick: rgba(255, 255, 255, 0.9);
+    --glass-band: rgba(255, 255, 255, 0.75);
+    --glass-edge: rgba(255, 255, 255, 0.85);
+    --glass-hairline: rgba(20, 12, 30, 0.1);
+    --shadow-sm: 0px 1px 2px 0px rgba(24, 16, 32, 0.08);
+    --shadow-md: 0px 4px 12px 0px rgba(24, 16, 32, 0.1), 0px 0px 0px 1px rgba(255, 255, 255, 0.6);
+    --shadow-lg: 0px 12px 28px 0px rgba(24, 16, 32, 0.16), 0px 1px 2px 0px rgba(24, 16, 32, 0.08);
+  }
+}
+
+/* theme=high-contrast */
+[data-theme="high-contrast"] {
+  --color-bg: #000000;
+  --color-bg-accent: #000000;
+  --color-bg-elevated: #0A0A0C;
+  --color-bg-hover: #1A1A1E;
+  --color-card: #0A0A0C;
+  --color-card-fg: #FFFFFF;
+  --color-text: #FFFFFF;
+  --color-text-strong: #FFFFFF;
+  --color-muted: #E4E0EC;
+  --color-border: #FFFFFF;
+  --color-border-strong: #FFFFFF;
+  --color-accent: #CDA8FF;
+  --color-accent-fg: #0A0A0C;
+  --color-accent-hover: #E0C8FF;
+  --color-accent-subtle: rgba(205, 168, 255, 0.24);
+  --color-ring: #FFFFFF;
+  --color-success: #6FE0A4;
+  --color-warning: #FFD87A;
+  --color-danger: #FF8A9C;
+  --color-info: #A8C7FF;
+  --glass-tint-thin: rgba(10, 10, 12, 0.96);
+  --glass-tint-regular: rgba(10, 10, 12, 0.96);
+  --glass-band: rgba(255, 255, 255, 0.4);
+  --glass-edge: rgba(255, 255, 255, 0.6);
+  --glass-hairline: rgba(255, 255, 255, 0.35);
+}

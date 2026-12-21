@@ -1,0 +1,27 @@
+[package]
+name = "quarkoad"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "quarkoad"
+path = "src/main.rs"
+
+[lib]
+name = "quarkoad_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+player-engine = { path = "../../../crates/player-engine" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tauri = { version = "2", features = [] }
+tracing = { workspace = true }
+vault-crypt = { path = "../../../crates/vault-crypt" }
+vault-store = { path = "../../../crates/vault-store" }

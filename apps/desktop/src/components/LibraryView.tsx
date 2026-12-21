@@ -2,7 +2,9 @@ import { createEffect, createSignal, For, Show } from "solid-js";
 import {
   createVaultFolder,
   formatBytes,
+  getStreamUrl,
   listVaultDir,
+  runStreamSpeedTest,
   type AuthStatusPayload,
   type DecryptedEntry,
 } from "../api";
@@ -26,6 +28,8 @@ export default function LibraryView(props: LibraryViewProps) {
   const [entries, setEntries] = createSignal<DecryptedEntry[]>([]);
   const [loading, setLoading] = createSignal(false);
   const [error, setError] = createSignal("");
+  const [notice, setNotice] = createSignal("");
+  const [busyFid, setBusyFid] = createSignal("");
   const [newFolderName, setNewFolderName] = createSignal("");
   const [showNewFolder, setShowNewFolder] = createSignal(false);
 
@@ -90,6 +94,41 @@ export default function LibraryView(props: LibraryViewProps) {
       await loadFolder(currentFid());
     } catch (err) {
       setError(String(err));
+    }
+  };
+
+  const handleCopyStream = async (e: Event, entry: DecryptedEntry) => {
+    e.stopPropagation();
+    setError("");
+    setNotice("");
+    try {
+      const url = await getStreamUrl(entry.fid, entry.displayName, entry.ciphertextSize);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        setNotice(`已复制「${entry.displayName}」的本机回环解密流地址（仅供本次启动使用）`);
+      } else {
+        setNotice(`回环流地址已生成：${url}`);
+      }
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleSpeedTest = async (e: Event, entry: DecryptedEntry) => {
+    e.stopPropagation();
+    setError("");
+    setNotice("");
+    setBusyFid(entry.fid);
+    try {
+      await getStreamUrl(entry.fid, entry.displayName, entry.ciphertextSize);
+      const res = await runStreamSpeedTest(entry.fid);
+      setNotice(
+        `「${entry.displayName}」解密测速：${res.mbPerSec.toFixed(2)} MB/s（读取 ${formatBytes(res.bytesRead)}，耗时 ${res.elapsedMs} ms）`,
+      );
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusyFid("");
     }
   };
 
@@ -234,6 +273,12 @@ export default function LibraryView(props: LibraryViewProps) {
           </div>
         </Show>
 
+        <Show when={notice()}>
+          <div class="disclaimer" role="status">
+            {notice()}
+          </div>
+        </Show>
+
         <Show
           when={!loading()}
           fallback={<div class="card empty-state">正在读取并本地解密目录...</div>}
@@ -261,6 +306,25 @@ export default function LibraryView(props: LibraryViewProps) {
                     <span class="entry-meta">
                       {entry.isDir ? "点击进入" : formatBytes(entry.plaintextSize)}
                     </span>
+                    <Show when={!entry.isDir && entry.encryptedValid && props.ipcConnected}>
+                      <div class="entry-actions">
+                        <button
+                          type="button"
+                          class="btn-secondary"
+                          disabled={busyFid() === entry.fid}
+                          onClick={(e) => void handleSpeedTest(e, entry)}
+                        >
+                          {busyFid() === entry.fid ? "测速中..." : "测速"}
+                        </button>
+                        <button
+                          type="button"
+                          class="btn-ghost"
+                          onClick={(e) => void handleCopyStream(e, entry)}
+                        >
+                          复制流地址
+                        </button>
+                      </div>
+                    </Show>
                   </article>
                 )}
               </For>

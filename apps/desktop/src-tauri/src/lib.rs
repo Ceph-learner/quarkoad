@@ -8,14 +8,15 @@ use crate::state::AppState;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .setup(|app| {
-            let db = match app.path().app_data_dir() {
-                Ok(dir) => VaultDatabase::open(dir.join("quarkoad.db"))
+            let app_data_dir = app.path().app_data_dir().ok();
+            let db = match &app_data_dir {
+                Some(dir) => VaultDatabase::open(dir.join("quarkoad.db"))
                     .or_else(|_| VaultDatabase::open_in_memory())?,
-                Err(_) => VaultDatabase::open_in_memory()?,
+                None => VaultDatabase::open_in_memory()?,
             };
-            app.manage(AppState::initialize(db));
+            app.manage(AppState::initialize(db, app_data_dir));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -35,7 +36,18 @@ pub fn run() {
             commands::resume_upload_task,
             commands::remove_upload_task,
             commands::clear_completed_uploads,
+            commands::get_stream_url,
+            commands::get_proxy_diagnostics,
+            commands::update_cache_settings,
+            commands::clear_l2_cache,
+            commands::run_stream_speed_test,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Quarkoad desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while building Quarkoad desktop application");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            app_handle.state::<AppState>().proxy.shutdown();
+        }
+    });
 }

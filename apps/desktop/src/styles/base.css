@@ -619,6 +619,25 @@ html.player-transparent {
   gap: var(--space-2);
 }
 
+.entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.diag-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.diag-inputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--space-3);
+}
+
 .queue-title {
   display: flex;
   align-items: center;

@@ -21,6 +21,7 @@ tauri-build = { version = "2", features = [] }
 player-engine = { path = "../../../crates/player-engine" }
 quark-client = { path = "../../../crates/quark-client" }
 serde = { workspace = true }
+stream-proxy = { path = "../../../crates/stream-proxy" }
 tauri = { version = "2", features = [] }
 tokio = { workspace = true }
 tracing = { workspace = true }

@@ -195,6 +195,68 @@ export async function onQuarkLoginSuccess(handler: () => void): Promise<Unlisten
   }
 }
 
+export interface ProxyDiagnostics {
+  port: number;
+  l1UsedBytes: number;
+  l1MaxBytes: number;
+  l1Hits: number;
+  l1Misses: number;
+  l2UsedBytes: number;
+  l2MaxBytes: number;
+  l2Hits: number;
+  l2Misses: number;
+  l2ClearOnExit: boolean;
+  l2Dir?: string | null;
+  upstreamBytes: number;
+  decryptedBytes: number;
+  activeStreams: number;
+  prefetchCancelled: number;
+  requestsTotal: number;
+}
+
+export interface SpeedTestResult {
+  fid: string;
+  bytesRead: number;
+  elapsedMs: number;
+  bytesPerSec: number;
+  mbPerSec: number;
+}
+
+export function getStreamUrl(
+  fid: string,
+  displayName: string,
+  ciphertextSize: number,
+): Promise<string> {
+  return invoke<string>("get_stream_url", { fid, displayName, ciphertextSize });
+}
+
+export function getProxyDiagnostics(): Promise<ProxyDiagnostics> {
+  return invoke<ProxyDiagnostics>("get_proxy_diagnostics");
+}
+
+export function updateCacheSettings(
+  l1MaxMb: number,
+  l2MaxMb: number,
+  l2ClearOnExit: boolean,
+): Promise<ProxyDiagnostics> {
+  return invoke<ProxyDiagnostics>("update_cache_settings", {
+    l1MaxMb,
+    l2MaxMb,
+    l2ClearOnExit,
+  });
+}
+
+export function clearL2Cache(): Promise<ProxyDiagnostics> {
+  return invoke<ProxyDiagnostics>("clear_l2_cache");
+}
+
+export function runStreamSpeedTest(fid: string, sampleBytes?: number): Promise<SpeedTestResult> {
+  return invoke<SpeedTestResult>("run_stream_speed_test", {
+    fid,
+    sampleBytes: sampleBytes ?? null,
+  });
+}
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];

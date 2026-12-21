@@ -4,13 +4,17 @@ use std::time::Duration;
 
 use quark_client::{AccountInfo, CookieMap, DecryptedEntry, MemberInfo, QrPollStatus};
 use serde::Serialize;
+use stream_proxy::{ProxyDiagnostics, SpeedTestResult};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use transfer_manager::{TransferTaskView, VerifyMode};
 use url::Url;
 use vault_crypt::VaultCipher;
 use vault_store::{VaultProfile, KEY_QUARK_COOKIE, KEY_VAULT_PASSWORD, KEY_VAULT_SALT};
 
-use crate::state::{now_epoch_secs, parse_encoding, AppState, UnlockedVault};
+use crate::state::{
+    now_epoch_secs, parse_encoding, AppState, UnlockedVault, SETTING_L1_MAX_MB,
+    SETTING_L2_CLEAR_ON_EXIT, SETTING_L2_MAX_MB,
+};
 
 const LOGIN_WINDOW_LABEL: &str = "quark-login";
 
@@ -241,6 +245,7 @@ pub async fn open_webview_login(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn logout(state: State<'_, AppState>) -> Result<(), String> {
     state.client.clear_cookies();
+    state.proxy.set_cipher(None);
     state
         .credentials
         .delete_secret(KEY_QUARK_COOKIE)
@@ -326,6 +331,7 @@ pub async fn setup_or_unlock_vault(
         .save_vault_profile(&profile)
         .map_err(|e| format!("保存保险库元数据失败：{e}"))?;
 
+    state.proxy.set_cipher(Some(cipher.clone()));
     if let Ok(mut guard) = state.vault.write() {
         *guard = Some(UnlockedVault {
             cipher,
@@ -486,4 +492,84 @@ pub fn clear_completed_uploads(state: State<'_, AppState>) -> Result<(), String>
         .transfers
         .clear_completed()
         .map_err(|e| format!("清理已完成记录失败：{e}"))
+}
+
+#[tauri::command]
+pub fn get_stream_url(
+    state: State<'_, AppState>,
+    fid: String,
+    display_name: String,
+    ciphertext_size: u64,
+) -> Result<String, String> {
+    if !state.client.is_logged_in() {
+        return Err("尚未登录夸克网盘".to_owned());
+    }
+    if state.active_vault().is_none() {
+        return Err("尚未设置或解锁加密保险库".to_owned());
+    }
+    state
+        .proxy
+        .stream_url(&fid, &display_name, ciphertext_size)
+        .map_err(|e| format!("生成回环播放地址失败：{e}"))
+}
+
+#[tauri::command]
+pub fn get_proxy_diagnostics(state: State<'_, AppState>) -> ProxyDiagnostics {
+    state.proxy.diagnostics()
+}
+
+#[tauri::command]
+pub fn update_cache_settings(
+    state: State<'_, AppState>,
+    l1_max_mb: u64,
+    l2_max_mb: u64,
+    l2_clear_on_exit: bool,
+) -> Result<ProxyDiagnostics, String> {
+    let l1_mb = l1_max_mb.clamp(8, 512);
+    let l2_mb = l2_max_mb.clamp(0, 8192);
+    state.proxy.update_cache_settings(
+        (l1_mb as usize).saturating_mul(1024 * 1024),
+        l2_mb.saturating_mul(1024 * 1024),
+        l2_clear_on_exit,
+    );
+    let db = state.db.lock().map_err(|_| "数据库锁异常".to_owned())?;
+    db.set_setting(SETTING_L1_MAX_MB, &l1_mb.to_string())
+        .map_err(|e| format!("保存 L1 缓存设置失败：{e}"))?;
+    db.set_setting(SETTING_L2_MAX_MB, &l2_mb.to_string())
+        .map_err(|e| format!("保存 L2 缓存设置失败：{e}"))?;
+    db.set_setting(
+        SETTING_L2_CLEAR_ON_EXIT,
+        if l2_clear_on_exit { "true" } else { "false" },
+    )
+    .map_err(|e| format!("保存退出清理设置失败：{e}"))?;
+    Ok(state.proxy.diagnostics())
+}
+
+#[tauri::command]
+pub fn clear_l2_cache(state: State<'_, AppState>) -> Result<ProxyDiagnostics, String> {
+    state
+        .proxy
+        .clear_l2_cache()
+        .map_err(|e| format!("清空密文磁盘缓存失败：{e}"))?;
+    Ok(state.proxy.diagnostics())
+}
+
+#[tauri::command]
+pub async fn run_stream_speed_test(
+    state: State<'_, AppState>,
+    fid: String,
+    sample_bytes: Option<u64>,
+) -> Result<SpeedTestResult, String> {
+    if !state.client.is_logged_in() {
+        return Err("尚未登录夸克网盘".to_owned());
+    }
+    if state.active_vault().is_none() {
+        return Err("尚未设置或解锁加密保险库".to_owned());
+    }
+    let sample = sample_bytes.unwrap_or(16 * 1024 * 1024);
+    state
+        .proxy
+        .run_speed_test(&fid, sample)
+        .await
+        .map_err(|e| format!("流式解密测速失败：{e}"))
 }

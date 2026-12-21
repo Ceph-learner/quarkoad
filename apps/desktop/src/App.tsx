@@ -7,12 +7,13 @@ import {
   type AuthStatusPayload,
   type VaultProfile,
 } from "./api";
+import DiagnosticsView from "./components/DiagnosticsView";
 import LibraryView from "./components/LibraryView";
 import LoginDialog from "./components/LoginDialog";
 import TransfersView from "./components/TransfersView";
 import VaultSetupDialog from "./components/VaultSetupDialog";
 
-type TabId = "library" | "transfers" | "about";
+type TabId = "library" | "transfers" | "diagnostics" | "about";
 type ThemeMode = "dark" | "light";
 
 const INITIAL_AUTH: AuthStatusPayload = {
@@ -27,8 +28,8 @@ const ROADMAP = [
   { id: "M0", title: "工程脚手架与交叉编译", status: "已完成" },
   { id: "M1", title: "rclone crypt 兼容加密引擎", status: "已完成" },
   { id: "M2", title: "扫码登录与解密目录浏览", status: "已完成" },
-  { id: "M3", title: "零临时盘流式加密上传", status: "当前里程碑" },
-  { id: "M4", title: "回环解密网关与密文缓存", status: "待开发" },
+  { id: "M3", title: "零临时盘流式加密上传", status: "已完成" },
+  { id: "M4", title: "回环解密网关与密文缓存", status: "当前里程碑" },
   { id: "M5", title: "动态 LGPL libmpv 播放器", status: "待开发" },
   { id: "M6", title: "恢复包导出与便携打包", status: "待开发" },
 ];
@@ -135,6 +136,13 @@ export default function App() {
           </button>
           <button
             type="button"
+            class={activeTab() === "diagnostics" ? "active" : ""}
+            onClick={() => setActiveTab("diagnostics")}
+          >
+            缓存与诊断
+          </button>
+          <button
+            type="button"
             class={activeTab() === "about" ? "active" : ""}
             onClick={() => setActiveTab("about")}
           >
@@ -198,6 +206,18 @@ export default function App() {
             targetFid={uploadTargetFid() || auth().vaultProfile?.vaultRootFid || ""}
             targetLabel={uploadTargetLabel() || auth().vaultProfile?.vaultRootName || "VaultEnc"}
           />
+        </Show>
+
+        <Show when={activeTab() === "diagnostics"}>
+          <section class="hero">
+            <span class="badge">M4 回环解密网关</span>
+            <h1>缓存与流式解密诊断</h1>
+            <p>
+              仅监听 127.0.0.1 随机端口与一次性 256-bit 令牌；双层缓存严格只存放密文块，杜绝明文视频落盘。
+            </p>
+          </section>
+
+          <DiagnosticsView ipcConnected={probe()?.ipcConnected ?? false} />
         </Show>
 
         <Show when={activeTab() === "about"}>

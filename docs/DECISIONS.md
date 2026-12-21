@@ -75,3 +75,14 @@
   - Preempt stale background prefetch tasks immediately via per-`fid` `CancellationToken` whenever a non-sequential seek occurs.
   - Stream decrypted slices through a bounded `mpsc::channel(4)` using `futures-core` (`Stream`) and RAII active-stream guards so client disconnects terminate decryption promptly.
 - **Consequences**: Verified byte-exact HTTP 206 Ranges, seek preemption, L2 LRU eviction, zero plaintext video magic bytes (`ftyp`/`EBML`) on disk, and loopback decryption speed `>= 10 MB/s` against a local Mock CDN. Live Quark SVIP `>= 10 MB/s` streaming remains to be verified on real Windows hardware/account.
+
+## ADR-008: Runtime Dynamic LGPL `libmpv-2.dll` FFI & Win32 Child `HWND` Composition
+
+- **Status**: Accepted (M5)
+- **Context**: Embedding hardware-accelerated 4K video decoding without triggering GPL/AGPL contagion, avoiding `bindgen`/`libclang` on Steam Deck cross-builds, and keeping core installer size `< 15 MB` require a clean dynamic linking boundary.
+- **Decision**:
+  - Dynamically load **non-`v3` LGPL-2.1+** `libmpv-2.dll` (from `zhongfly/mpv-winbuild`) at runtime via `libloading` using ~260 lines of self-contained `#[repr(C)]` v2 C FFI (inspired by MIT `abcdlsj/zoet`), cross-checked against `include/mpv/client.h` API v2.7.
+  - Keep `Arc<libloading::Library>` alive inside `MpvApi` so `mpv_terminate_destroy` always runs before library unload.
+  - Host `libmpv` inside a Win32 child `HWND` (`WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN`) placed at `HWND_BOTTOM` beneath a transparent WebView2 (`transparent: true`), keeping the center playback viewport completely transparent while rendering floating glass HUD controls on top.
+  - Expose Windows screen-capture exclusion via `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)`, global Boss Key (`F9` / `Ctrl+Shift+B`) pausing/muting/hiding the child `HWND`, external player handoff (PotPlayer/MPV/VLC), missing-DLL guided download/selection, and `scripts/fetch-libmpv-lgpl.ps1`.
+- **Consequences**: Zero GPL/LGPL static linking, compact `quarkoad.exe`, user-replaceable `libmpv-2.dll`, and clean Linux cross-compilation. Actual Win32 HWND composition, GPU hardware decode, `< 1.5s` seek latency, anti-capture behavior, and clean process teardown require Windows real-machine smoke testing.

@@ -1,9 +1,15 @@
 # Handoff Guide
 
-## Current Status: M4 Complete (Tagged v0.1.0-m4)
+## Current Status: M5 Complete (Awaiting Review & Tag `v0.1.0-m5`)
+
+### Completed in M5
+- Implemented `crates/player-engine` (`error`, `models`, `ffi`, `win32`, `player`, `lib`): minimal self-contained `libmpv` v2 C FFI via `libloading` (zero `bindgen`/`libclang`, cross-checked against extracted LGPL `include/mpv/client.h` v2.7), Win32 child `HWND` positioned at `HWND_BOTTOM`, `WDA_EXCLUDEFROMCAPTURE` anti-capture, DLL discovery, track-list parsing, throttled ~12.5 Hz event loop, and external player handoff.
+- Wired 10 player Tauri commands, resize forwarding (`WindowEvent::Resized`), and graceful progress/player/proxy teardown (`RunEvent::Exit`).
+- Built SolidJS `PlayerOverlay` (transparent center stage, floating glass top bar & bottom capsule, hold-`→` temporary `2.0x`, tracks, A-B loop, resume progress, Boss Key `F9`/`Ctrl+Shift+B`) and `MissingLibmpvDialog`, plus `scripts/fetch-libmpv-lgpl.ps1`.
+- Downloaded and verified non-`v3` LGPL `libmpv-2.dll` (`zhongfly/mpv-winbuild` `2026-12-20-ec87451370`, 99 MB, PE32+ `0x8664` DLL) strictly inside `/home/deck/workspace/.quarkoad-build/mpv-lgpl/` (outside Git).
 
 ### Completed in M4
-- Implemented `crates/stream-proxy` (`error`, `cache`, `fetcher`, `server`, `lib`) with loopback-only `127.0.0.1:0` binding, constant-time 256-bit CSPRNG path token, RFC 9110 `HEAD`/`GET` `206 Partial Content` Range streaming, PC link cache with `401`/`403`/`410` refresh, batched ciphertext fetches (`32` chunks), `CancellationToken` seek preemption, L1 memory ciphertext LRU (`64 MiB` default), and L2 ciphertext-only disk LRU (`512 MiB` default, atomic writes, optional clear-on-exit).
+- Implemented `crates/stream-proxy` (`error`, `cache`, `fetcher`, `server`, `lib`) with loopback-only `127.0.0.1:0` binding, constant-time 256-bit CSPRNG path token, RFC 9110 `HEAD`/`GET` `206 Partial Content` Range streaming, sliding prefetch during long single-GET streams, zero-size fallback metadata lookup, PC link cache with `401`/`403`/`410` refresh, batched ciphertext fetches (`32` chunks), `CancellationToken` seek preemption, L1 memory ciphertext LRU (`64 MiB` default), and L2 ciphertext-only disk LRU (`512 MiB` default, atomic writes, optional clear-on-exit).
 - Wired `stream-proxy` into Tauri (`AppState::initialize`, `RunEvent::Exit` shutdown/cleanup, 5 IPC commands) and added `DiagnosticsView` + per-file speed test / copy-stream-URL controls in `LibraryView`.
 - Added `crates/stream-proxy/tests/proxy_range.rs` verifying auth/token rejection, `HEAD`, 22 random `Range` requests byte-for-byte, `416`, 0-byte file, expired CDN link refresh, seek preemption, L2 LRU eviction cap, zero plaintext video headers (`ftyp`/`isom`/`EBML`) anywhere on disk, clear-on-exit, and `>= 10 MB/s` local loopback decryption speed.
 
@@ -50,7 +56,17 @@
 - **NOT Yet Verified on Real Windows Hardware / Live Quark Account**:
   - Real Quark Drive QR scan / WebView2 `cookies_for_url` capture, live 1 GB SVIP encrypted upload (incl. verifying whether production OSS requires `x-oss-hash-ctx` on part 2+ and exact callback JSON format), and live SVIP `>= 10 MB/s` CDN streaming.
   - Windows Credential Manager / DPAPI `keyring` persistence across process restarts.
-  - Transparent WebView2 rendering, icons, DPI scaling, and `libmpv-2.dll` playback (M5).
+  - **Win32 HWND composition beneath transparent WebView2, `libmpv-2.dll` GPU hardware decode (`--vo=gpu-next --hwdec=auto-safe`), seek latency `< 1.5s`, hold-`→` `2.0x` UX, `WDA_EXCLUDEFROMCAPTURE` anti-capture, Boss Key hiding, and clean process teardown** (must be smoke-tested on Windows 10/11).
+
+### Windows Smoke Test Steps (M5 Player)
+1. Unzip the portable build (with `libmpv-2.dll` beside `quarkoad.exe`) and launch `quarkoad.exe`.
+2. Sign in to Quark Drive, unlock the vault, and click **播放** on an encrypted MP4/MKV file.
+3. Verify video renders smoothly beneath the transparent floating glass HUD (no black box covering controls, auto-hides after 3s idle).
+4. Drag the scrub bar across several timestamps and confirm playback resumes in `< 1.5s` with audio/video sync.
+5. Hold `→` for 1s to confirm temporary `2.0x` speed, release to verify original speed restores; test audio/subtitle switch and A-B loop.
+6. Toggle **防截屏** and take a screenshot (Win+Shift+S / OBS): window should appear black/excluded in capture.
+7. Press **F9** (Boss Key): verify immediate pause, mute, hidden video frame, and opaque lock screen; press F9 again to unlock (stays paused).
+8. Close Quarkoad and check Task Manager: confirm no orphaned `quarkoad.exe` process remains.
 
 ### Toolchain Locations & Rollback
 - Shared reusable tools: `~/.rustup`, `~/.cargo` (incl. `cargo-deny`), `/home/deck/deck-node/apps/zig-0.17.1`.
@@ -85,5 +101,5 @@ timeout 600s pnpm --dir apps/desktop tauri build --runner cargo-xwin --target x8
 - First-time `cargo xwin cache xwin --xwin-arch x86_64` takes ~19 minutes on Steam Deck because `cargo-xwin`'s vendored `xwin` splits solid LZX `.cab` payloads into 1 MiB parallel chunks, causing CPU-bound re-decompression while non-interactive output stays at `Downloading MSVC CRT...`. It is NOT hung and caches permanently in `/home/deck/workspace/.quarkoad-build/xwin/xwin/`.
 - `lld-link` emits harmless `LNK4099` warnings for missing `libcmt.amd64.pdb` / `libvcruntime.amd64.pdb` because `xwin` skips debug PDBs by default.
 
-### Next Steps (Milestone M5)
-- Implement `crates/player-engine`: runtime `libloading` dynamic load of LGPL-2.1+ `libmpv-2.dll` (non-`v3`, ~250-line minimal C FFI without `bindgen`/`libclang`), Win32 child `HWND` beneath transparent WebView2, 10–15 Hz Tauri `Channel` state stream, playback speed/hold-`→` 2x/tracks/A-B loop/resume progress, external player handoff, boss key, Windows `WDA_EXCLUDEFROMCAPTURE` anti-capture toggle, missing-DLL guidance dialog, and `scripts/fetch-libmpv-lgpl.ps1`.
+### Next Steps (Milestone M6)
+- Implement emergency recovery export UI (`rclone.conf` + Chinese guide), full Settings & About page (third-party notices, LGPL `libmpv` replacement notice, unofficial disclaimer), NSIS installer config, `scripts/package-portable-zip.sh` producing `dist/Quarkoad-v0.1.0-windows-x64-portable.zip`, final README/HANDOFF acceptance table, and release tag `v0.1.0`.

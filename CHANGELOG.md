@@ -5,7 +5,13 @@ All notable changes to Quarkoad will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0-m4] - Unreleased
+## [0.1.0-m5] - Unreleased
+
+### Added
+- `crates/player-engine`: runtime `libloading` loader & minimal self-contained `libmpv` v2 C FFI (cross-checked against API v2.7 `client.h`), Win32 child `HWND` host window beneath transparent WebView2, `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` anti-capture toggle, DLL discovery, JSON track parsing, throttled ~12.5 Hz playback state callback, and external player launcher (PotPlayer/MPV/VLC).
+- `apps/desktop`: transparent floating glass `PlayerOverlay` (`0.25x`–`4.0x` speed, hold `→` temporary `2.0x`, audio/subtitle tracks, A-B loop, resume playback via SQLite `playback_progress`, Boss Key `F9`/`Ctrl+Shift+B`, external player button), `MissingLibmpvDialog`, topbar anti-capture toggle, and `scripts/fetch-libmpv-lgpl.ps1`.
+
+## [0.1.0-m4] - 2026-12-21
 
 ### Added
 - `crates/stream-proxy`: loopback-only `axum` HTTP `HEAD`/`GET` `206 Partial Content` decryption gateway with constant-time 256-bit per-launch token, RFC 9110 Range parsing, MIME inference, 10-minute PC download link cache with `401`/`403`/`410` auto-refresh, batched upstream fetches (`~2 MiB`), `CancellationToken` seek preemption, L1 memory ciphertext LRU (`64 MiB` default), L2 ciphertext-only disk LRU (`512 MiB` default, atomic writes, optional clear-on-exit), and loopback speed test runner.

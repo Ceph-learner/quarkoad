@@ -7,9 +7,20 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+data-encoding = { workspace = true }
+httpdate = { workspace = true }
+md-5 = { workspace = true }
 quark-client = { path = "../quark-client" }
+serde = { workspace = true }
+sha1 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+tokio-util = { workspace = true }
 tracing = { workspace = true }
+uuid = { workspace = true }
 vault-crypt = { path = "../vault-crypt" }
 vault-store = { path = "../vault-store" }
+
+[dev-dependencies]
+axum = { workspace = true, features = ["query"] }
+serde_json = { workspace = true }

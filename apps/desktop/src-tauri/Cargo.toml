@@ -19,7 +19,11 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 player-engine = { path = "../../../crates/player-engine" }
+quark-client = { path = "../../../crates/quark-client" }
 serde = { workspace = true }
 tauri = { version = "2", features = [] }
+tokio = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
 vault-crypt = { path = "../../../crates/vault-crypt" }
 vault-store = { path = "../../../crates/vault-store" }

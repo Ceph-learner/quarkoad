@@ -1,40 +1,31 @@
-import { createResource, createSignal, For, Show } from "solid-js";
-import { invoke } from "@tauri-apps/api/core";
+import { createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import {
+  getAppInfo,
+  getAuthStatus,
+  logout,
+  onQuarkLoginSuccess,
+  type AuthStatusPayload,
+  type VaultProfile,
+} from "./api";
+import LibraryView from "./components/LibraryView";
+import LoginDialog from "./components/LoginDialog";
+import VaultSetupDialog from "./components/VaultSetupDialog";
 
 type TabId = "library" | "transfers" | "about";
 type ThemeMode = "dark" | "light";
 
-interface AppInfo {
-  name: string;
-  version: string;
-  os: string;
-  arch: string;
-  cryptChunkBytes: number;
-  playerBackend: string;
-}
-
-const FALLBACK_INFO: AppInfo = {
-  name: "Quarkoad",
-  version: "0.1.0",
-  os: "browser-preview",
-  arch: "unknown",
-  cryptChunkBytes: 65536,
-  playerBackend: "not_initialized",
+const INITIAL_AUTH: AuthStatusPayload = {
+  loggedIn: false,
+  account: null,
+  member: null,
+  vaultUnlocked: false,
+  vaultProfile: null,
 };
 
-async function fetchAppInfo(): Promise<{ info: AppInfo; ipcConnected: boolean }> {
-  try {
-    const info = await invoke<AppInfo>("get_app_info");
-    return { info, ipcConnected: true };
-  } catch {
-    return { info: FALLBACK_INFO, ipcConnected: false };
-  }
-}
-
 const ROADMAP = [
-  { id: "M0", title: "工程脚手架与交叉编译", status: "当前里程碑" },
-  { id: "M1", title: "rclone crypt 兼容加密引擎", status: "待开发" },
-  { id: "M2", title: "扫码登录与解密目录浏览", status: "待开发" },
+  { id: "M0", title: "工程脚手架与交叉编译", status: "已完成" },
+  { id: "M1", title: "rclone crypt 兼容加密引擎", status: "已完成" },
+  { id: "M2", title: "扫码登录与解密目录浏览", status: "当前里程碑" },
   { id: "M3", title: "零临时盘流式加密上传", status: "待开发" },
   { id: "M4", title: "回环解密网关与密文缓存", status: "待开发" },
   { id: "M5", title: "动态 LGPL libmpv 播放器", status: "待开发" },
@@ -44,7 +35,33 @@ const ROADMAP = [
 export default function App() {
   const [activeTab, setActiveTab] = createSignal<TabId>("library");
   const [theme, setTheme] = createSignal<ThemeMode>("dark");
-  const [probe] = createResource(fetchAppInfo);
+  const [probe] = createResource(getAppInfo);
+  const [auth, setAuth] = createSignal<AuthStatusPayload>(INITIAL_AUTH);
+  const [showLogin, setShowLogin] = createSignal(false);
+  const [showVaultSetup, setShowVaultSetup] = createSignal(false);
+
+  const refreshAuth = async () => {
+    try {
+      const status = await getAuthStatus();
+      setAuth(status);
+    } catch {
+      setAuth(INITIAL_AUTH);
+    }
+  };
+
+  onMount(() => {
+    void refreshAuth();
+    let unlisten: (() => void) | null = null;
+    void onQuarkLoginSuccess(() => {
+      setShowLogin(false);
+      void refreshAuth();
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    onCleanup(() => {
+      unlisten?.();
+    });
+  });
 
   const toggleTheme = () => {
     const next: ThemeMode = theme() === "dark" ? "light" : "dark";
@@ -52,15 +69,30 @@ export default function App() {
     document.documentElement.dataset.theme = next;
   };
 
+  const handleLogout = async () => {
+    try {
+      await logout();
+      await refreshAuth();
+    } catch {
+      // Ignore logout errors cleanly
+    }
+  };
+
+  const handleUnlocked = (profile: VaultProfile) => {
+    setShowVaultSetup(false);
+    setAuth((prev) => ({
+      ...prev,
+      vaultUnlocked: true,
+      vaultProfile: profile,
+    }));
+    void refreshAuth();
+  };
+
   return (
     <div class="app-shell">
       <header class="topbar">
         <div class="brand">
-          <svg
-            class="brand-mark"
-            viewBox="0 0 256 256"
-            aria-hidden="true"
-          >
+          <svg class="brand-mark" viewBox="0 0 256 256" aria-hidden="true">
             <rect
               x="12"
               y="12"
@@ -115,49 +147,20 @@ export default function App() {
       <main class="content">
         <Show when={activeTab() === "library"}>
           <section class="hero">
-            <span class="badge">M0 桌面壳层已就绪</span>
+            <span class="badge">M2 登录与解密目录</span>
             <h1>个人隐私影音加密备份</h1>
             <p>
-              本地流式加密（rclone crypt 兼容），回环解密播放与密文 LRU 缓存。当前为 M0 基础设施阶段，核心加密与网盘能力将按里程碑逐步接入。
+              本地流式加密（rclone crypt 兼容），回环解密播放与密文 LRU 缓存。扫码或网页登录夸克网盘后，可创建并浏览云端加密目录。
             </p>
           </section>
 
-          <section class="card-grid" aria-label="运行时诊断">
-            <article class="card">
-              <span class="card-label">应用版本</span>
-              <span class="card-value">
-                {probe()?.info.version ?? "0.1.0"}
-              </span>
-            </article>
-            <article class="card">
-              <span class="card-label">Tauri IPC 探测</span>
-              <span class="card-value">
-                {probe.loading
-                  ? "探测中..."
-                  : probe()?.ipcConnected
-                    ? "已连接"
-                    : "浏览器预览"}
-              </span>
-            </article>
-            <article class="card">
-              <span class="card-label">目标平台</span>
-              <span class="card-value">
-                {probe()?.info.os ?? "-"} / {probe()?.info.arch ?? "-"}
-              </span>
-            </article>
-            <article class="card">
-              <span class="card-label">加密块大小</span>
-              <span class="card-value">
-                {probe()?.info.cryptChunkBytes ?? 65536} B
-              </span>
-            </article>
-            <article class="card">
-              <span class="card-label">libmpv 状态</span>
-              <span class="card-value">
-                {probe()?.info.playerBackend ?? "not_initialized"}
-              </span>
-            </article>
-          </section>
+          <LibraryView
+            ipcConnected={probe()?.ipcConnected ?? false}
+            auth={auth()}
+            onOpenLogin={() => setShowLogin(true)}
+            onOpenVaultSetup={() => setShowVaultSetup(true)}
+            onLogout={() => void handleLogout()}
+          />
 
           <section class="card-grid" aria-label="里程碑进度">
             <For each={ROADMAP}>
@@ -193,6 +196,16 @@ export default function App() {
           </div>
 
           <section class="card">
+            <span class="card-label">运行时诊断</span>
+            <div class="diag-row">
+              <span>版本：{probe()?.info.version ?? "0.1.0"}</span>
+              <span>平台：{probe()?.info.os ?? "-"} / {probe()?.info.arch ?? "-"}</span>
+              <span>加密块：{probe()?.info.cryptChunkBytes ?? 65536} B</span>
+              <span>本地库：{probe()?.info.storeReady ? "就绪" : "未连接"}</span>
+            </div>
+          </section>
+
+          <section class="card">
             <span class="card-label">第三方许可与动态链接说明</span>
             <ul class="notice-list">
               <li>
@@ -202,7 +215,7 @@ export default function App() {
                 播放内核 libmpv-2.dll（LGPL-2.1+，取自 zhongfly/mpv-winbuild 非 v3 构建）将在 M5 通过 libloading 运行时动态加载，不静态链接，用户可自行替换。
               </li>
               <li>
-                加密规范参考 rclone/rclone（MIT）；接口流程参考 lich0821/QuarkPan（MIT）与 ihmily/QuarkPanTool（Apache-2.0）；界面框架与 FFI 结构参考 abcdlsj/zoet（MIT）。
+                加密规范参考 rclone/rclone（MIT）与 rfjakob/eme（MIT）；接口流程参考 lich0821/QuarkPan（MIT）与 ihmily/QuarkPanTool（Apache-2.0）；界面框架与 FFI 结构参考 abcdlsj/zoet（MIT）。
               </li>
               <li>
                 设计 Token 来自 ui-vault 白名单条目：sty-dark-glass-tech（Apache-2.0）与 sty-lenso-glass（MIT）。
@@ -211,6 +224,22 @@ export default function App() {
           </section>
         </Show>
       </main>
+
+      <LoginDialog
+        open={showLogin()}
+        onClose={() => setShowLogin(false)}
+        onSuccess={() => {
+          setShowLogin(false);
+          void refreshAuth();
+        }}
+      />
+
+      <VaultSetupDialog
+        open={showVaultSetup()}
+        existingProfile={auth().vaultProfile}
+        onClose={() => setShowVaultSetup(false)}
+        onUnlocked={handleUnlocked}
+      />
 
       <footer class="footer-capsule">
         <div class="glass-capsule">

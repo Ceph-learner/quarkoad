@@ -1,36 +1,35 @@
-use serde::Serialize;
+mod commands;
+mod state;
 
-/// Basic application and backend status payload exposed to the SolidJS shell.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AppInfo {
-    pub name: &'static str,
-    pub version: &'static str,
-    pub os: &'static str,
-    pub arch: &'static str,
-    pub crypt_chunk_bytes: usize,
-    pub store_ready: bool,
-    pub player_backend: &'static str,
-}
+use tauri::Manager;
+use vault_store::VaultDatabase;
 
-#[tauri::command]
-fn get_app_info() -> AppInfo {
-    let store_ready = vault_store::VaultDatabase::open_in_memory().is_ok();
-    AppInfo {
-        name: "Quarkoad",
-        version: env!("CARGO_PKG_VERSION"),
-        os: std::env::consts::OS,
-        arch: std::env::consts::ARCH,
-        crypt_chunk_bytes: vault_crypt::CHUNK_DATA_SIZE,
-        store_ready,
-        player_backend: player_engine::probe_default_status().as_str(),
-    }
-}
+use crate::state::AppState;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![get_app_info])
+        .setup(|app| {
+            let db = match app.path().app_data_dir() {
+                Ok(dir) => VaultDatabase::open(dir.join("quarkoad.db"))
+                    .or_else(|_| VaultDatabase::open_in_memory())?,
+                Err(_) => VaultDatabase::open_in_memory()?,
+            };
+            app.manage(AppState::initialize(db));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_app_info,
+            commands::get_auth_status,
+            commands::start_qr_login,
+            commands::poll_qr_login,
+            commands::open_webview_login,
+            commands::logout,
+            commands::generate_random_salt,
+            commands::setup_or_unlock_vault,
+            commands::list_vault_dir,
+            commands::create_vault_folder,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Quarkoad desktop application");
 }

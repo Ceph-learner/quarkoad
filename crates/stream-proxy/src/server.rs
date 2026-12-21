@@ -133,12 +133,19 @@ pub(crate) fn parse_range_header(raw: &str, total_len: u64) -> Result<(u64, u64)
 }
 
 async fn resolve_meta(state: &ServerState, fid: &str) -> Result<FileMeta, StreamProxyError> {
-    if let Some(meta) = state.files.read().ok().and_then(|m| m.get(fid).cloned()) {
-        return Ok(meta);
+    let registered = state.files.read().ok().and_then(|m| m.get(fid).cloned());
+    if let Some(meta) = &registered {
+        if meta.ciphertext_size > 0 {
+            return Ok(meta.clone());
+        }
     }
     let link = state.fetcher.get_download_link(fid).await?;
+    let display_name = registered
+        .map(|m| m.display_name)
+        .filter(|n| !n.is_empty())
+        .unwrap_or(link.file_name);
     let meta = FileMeta {
-        display_name: link.file_name,
+        display_name,
         ciphertext_size: link.size,
     };
     if let Ok(mut map) = state.files.write() {
@@ -292,6 +299,9 @@ async fn handle_get(
         for block_idx in span.start_block..=span.end_block_inclusive {
             if tx.is_closed() || remaining == 0 {
                 break;
+            }
+            if block_idx > span.start_block && block_idx.is_multiple_of(16) {
+                fetcher.notify_request_and_prefetch(&fid_owned, block_idx, ct_size);
             }
             let ct_chunk = match fetcher.get_chunk(&fid_owned, block_idx, ct_size).await {
                 Ok(c) => c,

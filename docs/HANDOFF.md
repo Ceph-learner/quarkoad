@@ -1,6 +1,6 @@
 # Handoff Guide
 
-## Current Status: M4 Complete (Awaiting Review & Tag `v0.1.0-m4`)
+## Current Status: M4 Complete (Tagged v0.1.0-m4)
 
 ### Completed in M4
 - Implemented `crates/stream-proxy` (`error`, `cache`, `fetcher`, `server`, `lib`) with loopback-only `127.0.0.1:0` binding, constant-time 256-bit CSPRNG path token, RFC 9110 `HEAD`/`GET` `206 Partial Content` Range streaming, PC link cache with `401`/`403`/`410` refresh, batched ciphertext fetches (`32` chunks), `CancellationToken` seek preemption, L1 memory ciphertext LRU (`64 MiB` default), and L2 ciphertext-only disk LRU (`512 MiB` default, atomic writes, optional clear-on-exit).

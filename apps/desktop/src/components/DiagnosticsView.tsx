@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
 import {
   clearL2Cache,
   formatBytes,
@@ -45,8 +45,13 @@ export default function DiagnosticsView(props: DiagnosticsViewProps) {
     }
   };
 
+  createEffect(() => {
+    if (props.ipcConnected) {
+      void refresh(true);
+    }
+  });
+
   onMount(() => {
-    void refresh(true);
     const timer = window.setInterval(() => {
       void refresh(false);
     }, 2000);

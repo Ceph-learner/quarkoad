@@ -1,6 +1,6 @@
 # Handoff Guide
 
-## Current Status: v0.1.2 Bugfix Candidate (Awaiting Review & Tag `v0.1.2`)
+## Current Status: v0.1.2 Released (Tagged `v0.1.2`)
 
 ### Fixed in v0.1.2 (from Real Windows Screenshots & Feedback)
 - Added `clamp_segment_for_cloud` (`240`-char encoded cap with extension + 8-hex-char FNV-1a hash) and Quark duplicate suffix `(N)` decoding to fix long/duplicate names turning into gibberish `未加密文件`.

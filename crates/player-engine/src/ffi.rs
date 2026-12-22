@@ -52,6 +52,7 @@ type FnClientApiVersion = unsafe extern "C" fn() -> c_ulong;
 type FnCreate = unsafe extern "C" fn() -> *mut MpvHandle;
 type FnInitialize = unsafe extern "C" fn(*mut MpvHandle) -> c_int;
 type FnTerminateDestroy = unsafe extern "C" fn(*mut MpvHandle);
+type FnSetOption = unsafe extern "C" fn(*mut MpvHandle, *const c_char, c_int, *mut c_void) -> c_int;
 type FnSetOptionString =
     unsafe extern "C" fn(*mut MpvHandle, *const c_char, *const c_char) -> c_int;
 type FnSetPropertyString =
@@ -75,6 +76,7 @@ pub struct MpvApi {
     create: FnCreate,
     initialize: FnInitialize,
     terminate_destroy: FnTerminateDestroy,
+    set_option: FnSetOption,
     set_option_string: FnSetOptionString,
     set_property_string: FnSetPropertyString,
     set_property: FnSetProperty,
@@ -107,6 +109,7 @@ impl MpvApi {
             create: sym!(b"mpv_create\0", FnCreate),
             initialize: sym!(b"mpv_initialize\0", FnInitialize),
             terminate_destroy: sym!(b"mpv_terminate_destroy\0", FnTerminateDestroy),
+            set_option: sym!(b"mpv_set_option\0", FnSetOption),
             set_option_string: sym!(b"mpv_set_option_string\0", FnSetOptionString),
             set_property_string: sym!(b"mpv_set_property_string\0", FnSetPropertyString),
             set_property: sym!(b"mpv_set_property\0", FnSetProperty),
@@ -165,6 +168,20 @@ impl MpvInstance {
 
     pub fn api_version(&self) -> String {
         self.api.api_version_string()
+    }
+
+    pub fn set_option_int64(&self, name: &str, value: i64) -> Result<(), PlayerEngineError> {
+        let c_name = to_cstr(name)?;
+        let mut v = value;
+        let code = unsafe {
+            (self.api.set_option)(
+                self.handle,
+                c_name.as_ptr(),
+                MPV_FORMAT_INT64,
+                (&mut v as *mut i64).cast(),
+            )
+        };
+        self.check("mpv_set_option(int64)", code)
     }
 
     pub fn set_option_string(&self, name: &str, value: &str) -> Result<(), PlayerEngineError> {

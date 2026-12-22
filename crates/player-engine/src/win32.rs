@@ -1,23 +1,45 @@
-//! Win32 child `HWND` host window positioned beneath transparent WebView2 + anti-capture.
+//! Borderless Win32 backdrop `HWND` placed directly behind the transparent Tauri main window.
+//!
+//! On Windows 10/11, Tauri v2 `transparent: true` enables `DwmEnableBlurBehindWindow` and places
+//! a full-client WebView2 `WS_CHILD` window at `HWND_TOP` with `DefaultBackgroundColor=(0,0,0,0)`.
+//! That punches transparency straight through the parent window to whatever top-level window sits
+//! behind it in DWM Z-order, bypassing sibling `WS_CHILD` windows. Hosting `libmpv` inside an
+//! unowned `WS_POPUP` backdrop window directly behind `main_hwnd` (synced at 60 Hz via a dedicated
+//! Win32 message-pump thread) renders hardware-accelerated video cleanly behind the transparent HUD.
 
 use crate::error::PlayerEngineError;
 
 #[cfg(windows)]
 mod imp {
+    use std::mem;
     use std::ptr;
+    use std::sync::mpsc;
     use std::sync::Once;
+    use std::thread::{self, JoinHandle};
 
-    use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-    use windows_sys::Win32::Graphics::Gdi::{GetStockObject, BLACK_BRUSH, HBRUSH};
+    use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, GetStockObject, BLACK_BRUSH, HBRUSH};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, RegisterClassW,
-        SetWindowDisplayAffinity, SetWindowPos, ShowWindow, HWND_BOTTOM, SWP_NOACTIVATE, SW_HIDE,
-        SW_SHOWNA, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
-        WS_CLIPSIBLINGS, WS_EX_NOPARENTNOTIFY,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
+        GetMessageW, GetWindow, GetWindowLongPtrW, IsIconic, IsWindowVisible, KillTimer,
+        PostMessageW, PostQuitMessage, RegisterClassW, SetTimer, SetWindowDisplayAffinity,
+        SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, GWLP_USERDATA, GW_HWNDNEXT,
+        MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_DESTROY,
+        WM_TIMER, WM_USER, WNDCLASSW, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_POPUP,
     };
 
     use super::PlayerEngineError;
+
+    const TIMER_ID: usize = 1;
+    const SYNC_INTERVAL_MS: u32 = 16;
+
+    const WM_APP_SYNC: u32 = WM_USER + 1;
+    const WM_APP_SHOW: u32 = WM_USER + 2;
+    const WM_APP_HIDE: u32 = WM_USER + 3;
+    const WM_APP_AFFINITY: u32 = WM_USER + 4;
+    const WM_APP_CLOSE: u32 = WM_USER + 5;
 
     static REGISTER_CLASS: Once = Once::new();
     const CLASS_NAME_UTF16: &[u16] = &[
@@ -32,27 +54,143 @@ mod imp {
         b'M' as u16,
         b'p' as u16,
         b'v' as u16,
-        b'H' as u16,
+        b'B' as u16,
+        b'a' as u16,
+        b'c' as u16,
+        b'k' as u16,
+        b'd' as u16,
+        b'r' as u16,
         b'o' as u16,
-        b's' as u16,
-        b't' as u16,
+        b'p' as u16,
         0,
     ];
 
-    unsafe extern "system" fn host_wndproc(
+    struct BackdropState {
+        main_hwnd: isize,
+        visible_wanted: bool,
+        currently_visible: bool,
+        last_rect: (i32, i32, i32, i32),
+    }
+
+    unsafe fn sync_bounds_and_zorder(hwnd: HWND, state: &mut BackdropState) {
+        let main = state.main_hwnd as HWND;
+        if !state.visible_wanted
+            || main.is_null()
+            || IsIconic(main) != 0
+            || IsWindowVisible(main) == 0
+        {
+            if state.currently_visible {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                state.currently_visible = false;
+            }
+            return;
+        }
+
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetClientRect(main, &mut rect) == 0 {
+            return;
+        }
+        let mut origin = POINT {
+            x: rect.left,
+            y: rect.top,
+        };
+        if ClientToScreen(main, &mut origin) == 0 {
+            return;
+        }
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        if w <= 0 || h <= 0 {
+            if state.currently_visible {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                state.currently_visible = false;
+            }
+            return;
+        }
+
+        let next_rect = (origin.x, origin.y, w, h);
+        let z_ok = GetWindow(main, GW_HWNDNEXT) == hwnd;
+        if !state.currently_visible || state.last_rect != next_rect || !z_ok {
+            let _ = SetWindowPos(
+                hwnd,
+                main,
+                origin.x,
+                origin.y,
+                w,
+                h,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            state.last_rect = next_rect;
+            state.currently_visible = true;
+        }
+    }
+
+    unsafe extern "system" fn backdrop_wndproc(
         hwnd: HWND,
         msg: u32,
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        DefWindowProcW(hwnd, msg, wparam, lparam)
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut BackdropState;
+        match msg {
+            WM_TIMER | WM_APP_SYNC => {
+                if !ptr.is_null() {
+                    sync_bounds_and_zorder(hwnd, &mut *ptr);
+                }
+                0
+            }
+            WM_APP_SHOW => {
+                if !ptr.is_null() {
+                    (*ptr).visible_wanted = true;
+                    sync_bounds_and_zorder(hwnd, &mut *ptr);
+                }
+                0
+            }
+            WM_APP_HIDE => {
+                if !ptr.is_null() {
+                    (*ptr).visible_wanted = false;
+                    if (*ptr).currently_visible {
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                        (*ptr).currently_visible = false;
+                    }
+                }
+                0
+            }
+            WM_APP_AFFINITY => {
+                let affinity = if wparam != 0 {
+                    WDA_EXCLUDEFROMCAPTURE
+                } else {
+                    WDA_NONE
+                };
+                let _ = SetWindowDisplayAffinity(hwnd, affinity);
+                0
+            }
+            WM_APP_CLOSE => {
+                let _ = KillTimer(hwnd, TIMER_ID);
+                let _ = DestroyWindow(hwnd);
+                0
+            }
+            WM_DESTROY => {
+                if !ptr.is_null() {
+                    let _ = Box::from_raw(ptr);
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                }
+                PostQuitMessage(0);
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
     }
 
     fn ensure_class_registered(hinstance: HINSTANCE) {
         REGISTER_CLASS.call_once(|| {
             let wc = WNDCLASSW {
                 style: 0,
-                lpfnWndProc: Some(host_wndproc),
+                lpfnWndProc: Some(backdrop_wndproc),
                 cbClsExtra: 0,
                 cbWndExtra: 0,
                 hInstance: hinstance,
@@ -66,109 +204,131 @@ mod imp {
         });
     }
 
-    /// Child Win32 window that hosts `libmpv`'s `gpu-next` swapchain behind transparent WebView2.
+    /// Unowned top-level `WS_POPUP` backdrop window synchronized behind the transparent main window.
     pub struct VideoHostWindow {
-        parent_hwnd: isize,
-        child_hwnd: isize,
+        video_hwnd: isize,
+        gui_thread: Option<JoinHandle<()>>,
     }
 
     impl VideoHostWindow {
-        /// Creates a hidden child `HWND` inside `parent_hwnd` positioned at `HWND_BOTTOM`.
+        /// Spawns a dedicated Win32 GUI thread owning a hidden backdrop window for `parent_hwnd`.
         pub fn new(parent_hwnd: isize) -> Result<Self, PlayerEngineError> {
-            let parent = parent_hwnd as HWND;
-            if parent.is_null() {
+            if parent_hwnd == 0 {
                 return Err(PlayerEngineError::WindowError(
                     "parent HWND is null".to_owned(),
                 ));
             }
-            let hinstance = unsafe { GetModuleHandleW(ptr::null()) } as HINSTANCE;
-            ensure_class_registered(hinstance);
+            let (tx, rx) = mpsc::sync_channel::<Result<isize, String>>(1);
 
-            let mut rect = RECT {
-                left: 0,
-                top: 0,
-                right: 1280,
-                bottom: 720,
-            };
-            unsafe {
-                let _ = GetClientRect(parent, &mut rect);
-            }
-            let w = (rect.right - rect.left).max(1);
-            let h = (rect.bottom - rect.top).max(1);
+            let gui_thread = thread::Builder::new()
+                .name("quarkoad-mpv-hwnd".to_owned())
+                .spawn(move || unsafe {
+                    let hinstance = GetModuleHandleW(ptr::null()) as HINSTANCE;
+                    ensure_class_registered(hinstance);
 
-            let child = unsafe {
-                CreateWindowExW(
-                    WS_EX_NOPARENTNOTIFY,
-                    CLASS_NAME_UTF16.as_ptr(),
-                    ptr::null(),
-                    WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
-                    0,
-                    0,
-                    w,
-                    h,
-                    parent,
-                    ptr::null_mut(),
-                    hinstance,
-                    ptr::null(),
-                )
-            };
-            if child.is_null() {
-                return Err(PlayerEngineError::WindowError(
-                    "CreateWindowExW failed for libmpv host HWND".to_owned(),
-                ));
-            }
-            unsafe {
-                let _ = SetWindowPos(child, HWND_BOTTOM, 0, 0, w, h, SWP_NOACTIVATE);
-            }
+                    let hwnd = CreateWindowExW(
+                        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                        CLASS_NAME_UTF16.as_ptr(),
+                        ptr::null(),
+                        WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+                        0,
+                        0,
+                        1,
+                        1,
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                        hinstance,
+                        ptr::null(),
+                    );
+                    if hwnd.is_null() {
+                        let _ = tx.send(Err(
+                            "CreateWindowExW failed for libmpv backdrop HWND".to_owned()
+                        ));
+                        return;
+                    }
+
+                    let state = Box::new(BackdropState {
+                        main_hwnd: parent_hwnd,
+                        visible_wanted: false,
+                        currently_visible: false,
+                        last_rect: (0, 0, 0, 0),
+                    });
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
+                    let _ = SetTimer(hwnd, TIMER_ID, SYNC_INTERVAL_MS, None);
+                    let _ = tx.send(Ok(hwnd as isize));
+
+                    let mut msg: MSG = mem::zeroed();
+                    while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                })?;
+
+            let video_hwnd = rx
+                .recv()
+                .map_err(|_| {
+                    PlayerEngineError::WindowError("backdrop HWND thread exited".to_owned())
+                })?
+                .map_err(PlayerEngineError::WindowError)?;
+
             Ok(Self {
-                parent_hwnd,
-                child_hwnd: child as isize,
+                video_hwnd,
+                gui_thread: Some(gui_thread),
             })
         }
 
         pub fn wid(&self) -> i64 {
-            self.child_hwnd as i64
+            self.video_hwnd as i64
         }
 
         pub fn resize_to_parent(&self) {
-            let parent = self.parent_hwnd as HWND;
-            let child = self.child_hwnd as HWND;
-            let mut rect = RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            };
-            unsafe {
-                if GetClientRect(parent, &mut rect) != 0 {
-                    let w = (rect.right - rect.left).max(1);
-                    let h = (rect.bottom - rect.top).max(1);
-                    let _ = SetWindowPos(child, HWND_BOTTOM, 0, 0, w, h, SWP_NOACTIVATE);
+            if self.video_hwnd != 0 {
+                unsafe {
+                    let _ = PostMessageW(self.video_hwnd as HWND, WM_APP_SYNC, 0, 0);
                 }
             }
         }
 
         pub fn show_and_fit_parent(&self) {
-            self.resize_to_parent();
-            unsafe {
-                let _ = ShowWindow(self.child_hwnd as HWND, SW_SHOWNA);
+            if self.video_hwnd != 0 {
+                unsafe {
+                    let _ = PostMessageW(self.video_hwnd as HWND, WM_APP_SHOW, 0, 0);
+                }
             }
         }
 
         pub fn hide(&self) {
-            unsafe {
-                let _ = ShowWindow(self.child_hwnd as HWND, SW_HIDE);
+            if self.video_hwnd != 0 {
+                unsafe {
+                    let _ = PostMessageW(self.video_hwnd as HWND, WM_APP_HIDE, 0, 0);
+                }
+            }
+        }
+
+        pub fn set_anti_capture(&self, enabled: bool) {
+            if self.video_hwnd != 0 {
+                unsafe {
+                    let _ = PostMessageW(
+                        self.video_hwnd as HWND,
+                        WM_APP_AFFINITY,
+                        usize::from(enabled),
+                        0,
+                    );
+                }
             }
         }
     }
 
     impl Drop for VideoHostWindow {
         fn drop(&mut self) {
-            if self.child_hwnd != 0 {
+            if self.video_hwnd != 0 {
                 unsafe {
-                    let _ = DestroyWindow(self.child_hwnd as HWND);
+                    let _ = PostMessageW(self.video_hwnd as HWND, WM_APP_CLOSE, 0, 0);
                 }
-                self.child_hwnd = 0;
+                self.video_hwnd = 0;
+            }
+            if let Some(handle) = self.gui_thread.take() {
+                let _ = handle.join();
             }
         }
     }
@@ -222,6 +382,8 @@ mod imp {
         pub fn show_and_fit_parent(&self) {}
 
         pub fn hide(&self) {}
+
+        pub fn set_anti_capture(&self, _enabled: bool) {}
     }
 
     pub fn set_window_anti_capture(

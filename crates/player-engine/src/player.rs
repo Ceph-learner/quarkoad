@@ -387,10 +387,11 @@ impl MpvController {
         let api_version = instance.api_version();
 
         if wid != 0 {
-            instance.set_option_string("wid", &wid.to_string())?;
+            instance.set_option_int64("wid", wid)?;
         }
         for (opt, val) in [
-            ("vo", "gpu-next"),
+            ("vo", "gpu-next,gpu"),
+            ("gpu-context", "auto"),
             ("hwdec", "auto-safe"),
             ("keep-open", "yes"),
             ("force-window", "no"),

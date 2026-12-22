@@ -4,12 +4,13 @@ import {
   formatBytes,
   getStreamUrl,
   listVaultDir,
+  renameVaultEntry,
   runStreamSpeedTest,
   type AuthStatusPayload,
   type DecryptedEntry,
 } from "../api";
 
-interface BreadcrumbNode {
+export interface BreadcrumbNode {
   fid: string;
   label: string;
 }
@@ -17,6 +18,8 @@ interface BreadcrumbNode {
 interface LibraryViewProps {
   ipcConnected: boolean;
   auth: AuthStatusPayload;
+  crumbs: BreadcrumbNode[];
+  onCrumbsChange: (next: BreadcrumbNode[]) => void;
   onOpenLogin: () => void;
   onOpenVaultSetup: () => void;
   onOpenRecoveryExport: () => void;
@@ -27,7 +30,6 @@ interface LibraryViewProps {
 }
 
 export default function LibraryView(props: LibraryViewProps) {
-  const [crumbs, setCrumbs] = createSignal<BreadcrumbNode[]>([]);
   const [entries, setEntries] = createSignal<DecryptedEntry[]>([]);
   const [loading, setLoading] = createSignal(false);
   const [error, setError] = createSignal("");
@@ -35,10 +37,17 @@ export default function LibraryView(props: LibraryViewProps) {
   const [busyFid, setBusyFid] = createSignal("");
   const [newFolderName, setNewFolderName] = createSignal("");
   const [showNewFolder, setShowNewFolder] = createSignal(false);
+  const [renamingEntry, setRenamingEntry] = createSignal<DecryptedEntry | null>(null);
+  const [renameText, setRenameText] = createSignal("");
 
   const currentFid = () => {
-    const list = crumbs();
+    const list = props.crumbs;
     return list.length > 0 ? list[list.length - 1].fid : "";
+  };
+
+  const currentLabel = () => {
+    const list = props.crumbs;
+    return list.map((n) => n.label).join(" / ");
   };
 
   const loadFolder = async (fid: string) => {
@@ -56,34 +65,26 @@ export default function LibraryView(props: LibraryViewProps) {
   };
 
   createEffect(() => {
-    const profile = props.auth.vaultProfile;
-    if (!props.auth.loggedIn || !props.auth.vaultUnlocked || !profile) {
-      setCrumbs([]);
+    if (!props.auth.loggedIn || !props.auth.vaultUnlocked || !props.auth.vaultProfile) {
       setEntries([]);
+      setRenamingEntry(null);
       return;
     }
-    setCrumbs((prev) => {
-      if (prev.length === 0 || prev[0].fid !== profile.vaultRootFid) {
-        return [{ fid: profile.vaultRootFid, label: profile.vaultRootName }];
-      }
-      return prev;
-    });
-  });
-
-  createEffect(() => {
     const fid = currentFid();
-    if (props.auth.loggedIn && props.auth.vaultUnlocked && fid) {
+    if (fid) {
       void loadFolder(fid);
     }
   });
 
   const enterFolder = (entry: DecryptedEntry) => {
     if (!entry.isDir) return;
-    setCrumbs((prev) => [...prev, { fid: entry.fid, label: entry.displayName }]);
+    setRenamingEntry(null);
+    props.onCrumbsChange([...props.crumbs, { fid: entry.fid, label: entry.displayName }]);
   };
 
   const jumpToCrumb = (idx: number) => {
-    setCrumbs((prev) => prev.slice(0, idx + 1));
+    setRenamingEntry(null);
+    props.onCrumbsChange(props.crumbs.slice(0, idx + 1));
   };
 
   const handleCreateFolder = async (e: Event) => {
@@ -97,6 +98,34 @@ export default function LibraryView(props: LibraryViewProps) {
       await loadFolder(currentFid());
     } catch (err) {
       setError(String(err));
+    }
+  };
+
+  const startRename = (e: Event, entry: DecryptedEntry) => {
+    e.stopPropagation();
+    setError("");
+    setNotice("");
+    setRenamingEntry(entry);
+    setRenameText(entry.encryptedValid ? entry.displayName : "");
+  };
+
+  const handleRenameSubmit = async (e: Event) => {
+    e.preventDefault();
+    const target = renamingEntry();
+    const nextName = renameText().trim();
+    if (!target || !nextName) return;
+    setBusyFid(target.fid);
+    setError("");
+    try {
+      const savedName = await renameVaultEntry(target.fid, nextName);
+      setRenamingEntry(null);
+      setRenameText("");
+      setNotice(`已重命名为「${savedName}」`);
+      await loadFolder(currentFid());
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusyFid("");
     }
   };
 
@@ -155,7 +184,11 @@ export default function LibraryView(props: LibraryViewProps) {
             }
           >
             <span class="card-label">
-              {props.auth.member?.isSvip ? "SVIP 超级会员" : props.auth.member?.isVip ? "VIP 会员" : "夸克账号"}
+              {props.auth.member?.isSvip
+                ? "SVIP 超级会员"
+                : props.auth.member?.isVip
+                  ? "VIP 会员"
+                  : "夸克账号"}
             </span>
             <span class="card-value">{props.auth.account?.nickname ?? "已登录"}</span>
           </Show>
@@ -165,7 +198,9 @@ export default function LibraryView(props: LibraryViewProps) {
           <div class="quota-box">
             <div class="quota-text">
               <span>已用 {formatBytes(props.auth.member!.useCapacity)}</span>
-              <span>总量 {formatBytes(props.auth.member!.totalCapacity)} ({quotaPct()}%)</span>
+              <span>
+                总量 {formatBytes(props.auth.member!.totalCapacity)} ({quotaPct()}%)
+              </span>
             </div>
             <div class="quota-track">
               <div class="quota-fill" style={{ width: `${quotaPct()}%` }} />
@@ -214,17 +249,13 @@ export default function LibraryView(props: LibraryViewProps) {
       <Show when={props.auth.loggedIn && props.auth.vaultUnlocked}>
         <div class="toolbar">
           <nav class="breadcrumbs" aria-label="目录路径">
-            <For each={crumbs()}>
+            <For each={props.crumbs}>
               {(node, idx) => (
                 <>
                   <Show when={idx() > 0}>
                     <span class="crumb-sep">/</span>
                   </Show>
-                  <button
-                    type="button"
-                    class="crumb-btn"
-                    onClick={() => jumpToCrumb(idx())}
-                  >
+                  <button type="button" class="crumb-btn" onClick={() => jumpToCrumb(idx())}>
                     {node.label}
                   </button>
                 </>
@@ -237,9 +268,8 @@ export default function LibraryView(props: LibraryViewProps) {
               type="button"
               class="btn-primary"
               onClick={() => {
-                const list = crumbs();
-                const cur = list[list.length - 1];
-                if (cur) props.onUploadToFolder(cur.fid, cur.label);
+                const fid = currentFid();
+                if (fid) props.onUploadToFolder(fid, currentLabel());
               }}
             >
               上传到当前目录
@@ -251,11 +281,7 @@ export default function LibraryView(props: LibraryViewProps) {
             >
               新建加密文件夹
             </button>
-            <button
-              type="button"
-              class="btn-ghost"
-              onClick={() => void loadFolder(currentFid())}
-            >
+            <button type="button" class="btn-ghost" onClick={() => void loadFolder(currentFid())}>
               刷新
             </button>
           </div>
@@ -267,12 +293,38 @@ export default function LibraryView(props: LibraryViewProps) {
               type="text"
               value={newFolderName()}
               onInput={(e) => setNewFolderName(e.currentTarget.value)}
-              placeholder="输入文件夹明文名称（云端自动乱码加密）"
+              placeholder="输入文件夹明文名称（云端自动乱码加密，过长会自动安全缩略）"
             />
             <button type="submit" class="btn-primary">
               创建
             </button>
           </form>
+        </Show>
+
+        <Show when={renamingEntry()}>
+          {(target) => (
+            <form class="inline-form" onSubmit={handleRenameSubmit}>
+              <input
+                type="text"
+                value={renameText()}
+                onInput={(e) => setRenameText(e.currentTarget.value)}
+                placeholder={`输入新的明文名称（如 电影.mp4），将加密重命名`}
+              />
+              <button type="submit" class="btn-primary" disabled={busyFid() === target().fid}>
+                保存名称
+              </button>
+              <button
+                type="button"
+                class="btn-ghost"
+                onClick={() => {
+                  setRenamingEntry(null);
+                  setRenameText("");
+                }}
+              >
+                取消
+              </button>
+            </form>
+          )}
         </Show>
 
         <Show when={error()}>
@@ -296,7 +348,7 @@ export default function LibraryView(props: LibraryViewProps) {
             fallback={
               <div class="card empty-state">
                 <h3>当前加密目录为空</h3>
-                <p>您可以先新建加密文件夹，流式加密上传与播放将在 M3–M5 里程碑接入。</p>
+                <p>可以直接把视频文件或整个文件夹拖进窗口上传到「{currentLabel()}」。</p>
               </div>
             }
           >
@@ -308,48 +360,61 @@ export default function LibraryView(props: LibraryViewProps) {
                     onClick={() => enterFolder(entry)}
                   >
                     <span class="card-label">
-                      {entry.isDir ? "文件夹" : entry.encryptedValid ? "加密文件" : "未加密文件"}
+                      {entry.isDir
+                        ? "文件夹"
+                        : entry.encryptedValid
+                          ? "加密文件"
+                          : "文件名异常（仍可尝试播放或重命名）"}
                     </span>
                     <span class="entry-name">{entry.displayName}</span>
                     <span class="entry-meta">
                       {entry.isDir ? "点击进入" : formatBytes(entry.plaintextSize)}
                     </span>
-                    <Show when={!entry.isDir && entry.encryptedValid && props.ipcConnected}>
+                    <Show when={props.ipcConnected}>
                       <div class="entry-actions">
-                        <button
-                          type="button"
-                          class="btn-primary"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            props.onPlayEntry(entry);
-                          }}
-                        >
-                          播放
-                        </button>
-                        <button
-                          type="button"
-                          class="btn-secondary"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            props.onExternalPlayEntry(entry);
-                          }}
-                        >
-                          外部播放
-                        </button>
-                        <button
-                          type="button"
-                          class="btn-secondary"
-                          disabled={busyFid() === entry.fid}
-                          onClick={(e) => void handleSpeedTest(e, entry)}
-                        >
-                          {busyFid() === entry.fid ? "测速中..." : "测速"}
-                        </button>
+                        <Show when={!entry.isDir}>
+                          <button
+                            type="button"
+                            class="btn-primary"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              props.onPlayEntry(entry);
+                            }}
+                          >
+                            {entry.encryptedValid ? "播放" : "尝试播放"}
+                          </button>
+                          <button
+                            type="button"
+                            class="btn-secondary"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              props.onExternalPlayEntry(entry);
+                            }}
+                          >
+                            外部播放
+                          </button>
+                          <button
+                            type="button"
+                            class="btn-secondary"
+                            disabled={busyFid() === entry.fid}
+                            onClick={(e) => void handleSpeedTest(e, entry)}
+                          >
+                            {busyFid() === entry.fid ? "测速中..." : "测速"}
+                          </button>
+                          <button
+                            type="button"
+                            class="btn-ghost"
+                            onClick={(e) => void handleCopyStream(e, entry)}
+                          >
+                            复制流地址
+                          </button>
+                        </Show>
                         <button
                           type="button"
                           class="btn-ghost"
-                          onClick={(e) => void handleCopyStream(e, entry)}
+                          onClick={(e) => startRename(e, entry)}
                         >
-                          复制流地址
+                          重命名
                         </button>
                       </div>
                     </Show>

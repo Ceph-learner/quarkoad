@@ -59,9 +59,15 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if window.label() == "main" {
-                if let WindowEvent::Resized(_) = event {
-                    let state = window.state::<AppState>();
-                    state.player.resize_host_window();
+                match event {
+                    WindowEvent::Resized(_)
+                    | WindowEvent::Moved(_)
+                    | WindowEvent::Focused(true)
+                    | WindowEvent::ScaleFactorChanged { .. } => {
+                        let state = window.state::<AppState>();
+                        state.player.resize_host_window();
+                    }
+                    _ => {}
                 }
             }
         })
@@ -76,6 +82,7 @@ pub fn run() {
             commands::setup_or_unlock_vault,
             commands::list_vault_dir,
             commands::create_vault_folder,
+            commands::rename_vault_entry,
             commands::list_upload_tasks,
             commands::enqueue_uploads,
             commands::pause_upload_task,

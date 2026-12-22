@@ -42,9 +42,10 @@ body,
   -webkit-font-smoothing: antialiased;
 }
 
+html.player-transparent,
 body.player-transparent,
-html.player-transparent {
-  background: transparent;
+body.player-transparent #root {
+  background: transparent !important;
 }
 
 .app-shell {

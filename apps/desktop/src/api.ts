@@ -65,7 +65,7 @@ export interface DecryptedEntry {
 
 const FALLBACK_INFO: AppInfo = {
   name: "Quarkoad",
-  version: "0.1.1",
+  version: "0.1.2",
   os: "browser-preview",
   arch: "unknown",
   cryptChunkBytes: 65536,
@@ -126,6 +126,10 @@ export function listVaultDir(pdirFid: string): Promise<DecryptedEntry[]> {
 
 export function createVaultFolder(pdirFid: string, plainName: string): Promise<string> {
   return invoke<string>("create_vault_folder", { pdirFid, plainName });
+}
+
+export function renameVaultEntry(fid: string, newPlainName: string): Promise<string> {
+  return invoke<string>("rename_vault_entry", { fid, newPlainName });
 }
 
 export type VerifyMode = "none" | "sampleHeaderAndTail" | "full";

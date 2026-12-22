@@ -21,7 +21,7 @@ import {
 } from "./api";
 import AboutSettingsView from "./components/AboutSettingsView";
 import DiagnosticsView from "./components/DiagnosticsView";
-import LibraryView from "./components/LibraryView";
+import LibraryView, { type BreadcrumbNode } from "./components/LibraryView";
 import LoginDialog from "./components/LoginDialog";
 import MissingLibmpvDialog from "./components/MissingLibmpvDialog";
 import PlayerOverlay from "./components/PlayerOverlay";
@@ -78,11 +78,37 @@ export default function App() {
   const [showVaultSetup, setShowVaultSetup] = createSignal(false);
   const [showRecovery, setShowRecovery] = createSignal(false);
   const [showLibmpvSettings, setShowLibmpvSettings] = createSignal(false);
-  const [uploadTargetFid, setUploadTargetFid] = createSignal("");
-  const [uploadTargetLabel, setUploadTargetLabel] = createSignal("VaultEnc");
+  const [crumbs, setCrumbs] = createSignal<BreadcrumbNode[]>([]);
   const [verifyMode, setVerifyMode] = createSignal<VerifyMode>("sampleHeaderAndTail");
   const [isDragging, setIsDragging] = createSignal(false);
   const [transfersRefreshNonce, setTransfersRefreshNonce] = createSignal(0);
+
+  const activeUploadFid = () => {
+    const list = crumbs();
+    if (list.length > 0) return list[list.length - 1].fid;
+    return auth().vaultProfile?.vaultRootFid || "";
+  };
+
+  const activeUploadLabel = () => {
+    const list = crumbs();
+    if (list.length > 0) return list.map((n) => n.label).join(" / ");
+    return auth().vaultProfile?.vaultRootName || "VaultEnc";
+  };
+
+  createEffect(() => {
+    const current = auth();
+    const profile = current.vaultProfile;
+    if (!current.loggedIn || !current.vaultUnlocked || !profile) {
+      setCrumbs([]);
+      return;
+    }
+    setCrumbs((prev) => {
+      if (prev.length === 0 || prev[0].fid !== profile.vaultRootFid) {
+        return [{ fid: profile.vaultRootFid, label: profile.vaultRootName }];
+      }
+      return prev;
+    });
+  });
 
   const [playingEntry, setPlayingEntry] = createSignal<DecryptedEntry | null>(null);
   const [playback, setPlayback] = createSignal<PlaybackState>(EMPTY_PLAYBACK);
@@ -182,7 +208,7 @@ export default function App() {
     setGlobalError("");
     setActiveTab("transfers");
     try {
-      const targetFid = uploadTargetFid() || currentAuth.vaultProfile?.vaultRootFid || "";
+      const targetFid = activeUploadFid();
       await enqueueUploads(paths, targetFid, verifyMode());
       setTransfersRefreshNonce((n) => n + 1);
       return true;
@@ -381,7 +407,7 @@ export default function App() {
         <main class="content">
           <Show when={isDragging() && activeTab() !== "transfers"}>
             <div class="disclaimer" role="status">
-              松开鼠标即可将文件或文件夹加入加密上传队列（自动跳转到传输队列）
+              松开鼠标即可上传到当前目录：「{activeUploadLabel()}」（自动跳转到传输队列）
             </div>
           </Show>
 
@@ -393,7 +419,7 @@ export default function App() {
 
           <Show when={activeTab() === "library"}>
             <section class="hero">
-              <span class="badge">v0.1.1</span>
+              <span class="badge">v0.1.2</span>
               <h1>个人隐私影音加密备份</h1>
               <p>
                 本地流式加密（rclone crypt 兼容），回环解密播放与密文 LRU 缓存。点击加密视频即可通过动态加载的 LGPL libmpv-2.dll 硬解播放，或一键唤起外部播放器。
@@ -403,13 +429,13 @@ export default function App() {
             <LibraryView
               ipcConnected={probe()?.ipcConnected ?? false}
               auth={auth()}
+              crumbs={crumbs()}
+              onCrumbsChange={setCrumbs}
               onOpenLogin={() => setShowLogin(true)}
               onOpenVaultSetup={() => setShowVaultSetup(true)}
               onOpenRecoveryExport={() => setShowRecovery(true)}
               onLogout={() => void handleLogout()}
-              onUploadToFolder={(fid, label) => {
-                setUploadTargetFid(fid);
-                setUploadTargetLabel(label);
+              onUploadToFolder={() => {
                 setActiveTab("transfers");
               }}
               onPlayEntry={(entry) => void handlePlayEntry(entry)}
@@ -441,8 +467,8 @@ export default function App() {
             <TransfersView
               ipcConnected={probe()?.ipcConnected ?? false}
               auth={auth()}
-              targetFid={uploadTargetFid() || auth().vaultProfile?.vaultRootFid || ""}
-              targetLabel={uploadTargetLabel() || auth().vaultProfile?.vaultRootName || "VaultEnc"}
+              targetFid={activeUploadFid()}
+              targetLabel={activeUploadLabel()}
               verifyMode={verifyMode()}
               onVerifyModeChange={setVerifyMode}
               isDragging={isDragging()}
@@ -532,7 +558,7 @@ export default function App() {
 
         <footer class="footer-capsule">
           <div class="glass-capsule">
-            <span>Quarkoad v0.1.1</span>
+            <span>Quarkoad v0.1.2</span>
             <span>•</span>
             <span>零明文落盘设计</span>
             <span>•</span>

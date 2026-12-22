@@ -137,6 +137,14 @@ impl PlayerManager {
         }
     }
 
+    pub fn set_host_anti_capture(&self, enabled: bool) {
+        if let Ok(guard) = self.host_window.lock() {
+            if let Some(win) = guard.as_ref() {
+                win.set_anti_capture(enabled);
+            }
+        }
+    }
+
     pub fn save_progress_snapshot(&self, db: &Arc<Mutex<VaultDatabase>>) {
         let st = self.controller.state();
         let Some(fid) = st.fid else {

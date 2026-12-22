@@ -17,7 +17,7 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use transfer_manager::{TransferTaskView, VerifyMode};
 use url::Url;
-use vault_crypt::VaultCipher;
+use vault_crypt::{clamp_segment_for_cloud, VaultCipher, CLOUD_MAX_ENCODED_CHARS};
 use vault_store::{
     PlaybackProgress, VaultProfile, KEY_QUARK_COOKIE, KEY_VAULT_PASSWORD, KEY_VAULT_SALT,
 };
@@ -398,15 +398,47 @@ pub async fn create_vault_folder(
     let vault = state
         .active_vault()
         .ok_or_else(|| "尚未设置或解锁加密保险库".to_owned())?;
+    let safe_name =
+        clamp_segment_for_cloud(trimmed, vault.cipher.encoding(), CLOUD_MAX_ENCODED_CHARS);
     let encrypted = vault
         .cipher
-        .encrypt_segment(trimmed)
+        .encrypt_segment(&safe_name)
         .map_err(|e| format!("加密文件夹名称失败：{e}"))?;
     state
         .client
         .create_dir(&pdir_fid, &encrypted)
         .await
         .map_err(|e| format!("创建远程加密文件夹失败：{e}"))
+}
+
+#[tauri::command]
+pub async fn rename_vault_entry(
+    state: State<'_, AppState>,
+    fid: String,
+    new_plain_name: String,
+) -> Result<String, String> {
+    if !state.client.is_logged_in() {
+        return Err("尚未登录夸克网盘".to_owned());
+    }
+    let trimmed = new_plain_name.trim();
+    if trimmed.is_empty() {
+        return Err("新名称不能为空".to_owned());
+    }
+    let vault = state
+        .active_vault()
+        .ok_or_else(|| "尚未设置或解锁加密保险库".to_owned())?;
+    let safe_name =
+        clamp_segment_for_cloud(trimmed, vault.cipher.encoding(), CLOUD_MAX_ENCODED_CHARS);
+    let encrypted = vault
+        .cipher
+        .encrypt_segment(&safe_name)
+        .map_err(|e| format!("加密名称失败：{e}"))?;
+    state
+        .client
+        .rename_file(&fid, &encrypted)
+        .await
+        .map_err(|e| format!("重命名失败：{e}"))?;
+    Ok(safe_name)
 }
 
 #[tauri::command]
@@ -1014,9 +1046,11 @@ pub fn start_playback(
         if host_guard.is_none() {
             let win = VideoHostWindow::new(parent_hwnd)
                 .map_err(|e| format!("创建原生播放宿主窗口失败：{e}"))?;
+            win.set_anti_capture(state.player.anti_capture_enabled.load(Ordering::Relaxed));
             *host_guard = Some(win);
         }
         let win = host_guard.as_ref().expect("just created");
+        win.set_anti_capture(state.player.anti_capture_enabled.load(Ordering::Relaxed));
         win.show_and_fit_parent();
         win.wid()
     } else {
@@ -1180,6 +1214,7 @@ pub fn set_anti_capture(
     enabled: bool,
 ) -> Result<PlayerRuntimeInfo, String> {
     let _ = apply_main_anti_capture(&app, enabled)?;
+    state.player.set_host_anti_capture(enabled);
     state
         .player
         .anti_capture_enabled

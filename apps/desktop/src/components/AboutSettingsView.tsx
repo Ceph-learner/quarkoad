@@ -153,7 +153,7 @@ export default function AboutSettingsView(props: AboutSettingsViewProps) {
       <section class="card">
         <span class="card-label">运行时诊断</span>
         <div class="diag-row">
-          <span>版本：{props.appInfo?.version ?? "0.1.1"}</span>
+          <span>版本：{props.appInfo?.version ?? "0.1.2"}</span>
           <span>
             平台：{props.appInfo?.os ?? "-"} / {props.appInfo?.arch ?? "-"}
           </span>

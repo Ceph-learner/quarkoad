@@ -11,7 +11,7 @@ use reqwest::header::{
 use reqwest::{Client, Response};
 use serde_json::{json, Value};
 use uuid::Uuid;
-use vault_crypt::VaultCipher;
+use vault_crypt::{clamp_segment_for_cloud, VaultCipher, CLOUD_MAX_ENCODED_CHARS};
 
 use crate::error::QuarkClientError;
 use crate::models::{
@@ -417,7 +417,7 @@ impl QuarkClient {
         let mut entries = Vec::with_capacity(all_items.len());
         for item in all_items {
             let (display_name, encrypted_valid, plaintext_size) =
-                match cipher.decrypt_segment(&item.file_name) {
+                match decrypt_entry_name(&item.file_name, cipher) {
                     Ok(plain_name) => {
                         let plain_size = if item.is_dir {
                             0
@@ -501,15 +501,17 @@ impl QuarkClient {
         plain_name: &str,
         cipher: &VaultCipher,
     ) -> Result<String, QuarkClientError> {
+        let safe_name =
+            clamp_segment_for_cloud(plain_name, cipher.encoding(), CLOUD_MAX_ENCODED_CHARS);
         let existing = self.list_decrypted_dir(pdir_fid, cipher).await?;
         if let Some(dir) = existing
             .into_iter()
-            .find(|e| e.is_dir && e.encrypted_valid && e.display_name == plain_name)
+            .find(|e| e.is_dir && e.encrypted_valid && e.display_name == safe_name)
         {
             return Ok(dir.fid);
         }
         let encrypted = cipher
-            .encrypt_segment(plain_name)
+            .encrypt_segment(&safe_name)
             .map_err(|e| QuarkClientError::InvalidResponse(format!("encrypt dir failed: {e}")))?;
         self.create_dir(pdir_fid, &encrypted).await
     }
@@ -1022,10 +1024,56 @@ fn now_epoch_secs() -> u64 {
         .unwrap_or(0)
 }
 
+fn decrypt_entry_name(encoded: &str, cipher: &VaultCipher) -> Result<String, ()> {
+    if let Ok(plain) = cipher.decrypt_segment(encoded) {
+        return Ok(plain);
+    }
+    // Quark Drive appends `(1)` or ` (2)` on duplicate encrypted names inside the same folder.
+    if let Some(stripped) = encoded.strip_suffix(')') {
+        if let Some(open_idx) = stripped.rfind('(') {
+            let num = &stripped[open_idx + 1..];
+            if !num.is_empty() && num.len() <= 6 && num.bytes().all(|b| b.is_ascii_digit()) {
+                let stem = stripped[..open_idx].trim_end();
+                if let Ok(plain) = cipher.decrypt_segment(stem) {
+                    return Ok(format!("{plain} (副本{num})"));
+                }
+            }
+        }
+    }
+    Err(())
+}
+
 fn truncate_body(s: &str) -> String {
     let mut out: String = s.chars().take(160).collect();
     if s.chars().count() > 160 {
         out.push_str("...");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vault_crypt::FilenameEncoding;
+
+    #[test]
+    fn decrypt_entry_name_handles_quark_duplicate_suffix() {
+        let cipher = VaultCipher::new(
+            "dup-pw",
+            Some("dup-salt-123456"),
+            FilenameEncoding::Base32Hex,
+        )
+        .unwrap();
+        let enc = cipher.encrypt_segment("旅行录像.mp4").unwrap();
+        assert_eq!(decrypt_entry_name(&enc, &cipher).unwrap(), "旅行录像.mp4");
+        assert_eq!(
+            decrypt_entry_name(&format!("{enc}(1)"), &cipher).unwrap(),
+            "旅行录像.mp4 (副本1)"
+        );
+        assert_eq!(
+            decrypt_entry_name(&format!("{enc} (2)"), &cipher).unwrap(),
+            "旅行录像.mp4 (副本2)"
+        );
+        assert!(decrypt_entry_name("plain_video.mp4", &cipher).is_err());
+    }
 }

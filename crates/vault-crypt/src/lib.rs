@@ -14,7 +14,8 @@ use std::sync::Arc;
 
 pub use error::VaultCryptError;
 pub use filename::{
-    decrypt_path, decrypt_segment, encrypt_path, encrypt_segment, FilenameEncoding,
+    clamp_segment_for_cloud, decrypt_path, decrypt_segment, encrypt_path, encrypt_segment,
+    FilenameEncoding, CLOUD_MAX_ENCODED_CHARS,
 };
 pub use keys::{
     add_nonce_u64, derive_keys, generate_random_nonce, generate_random_salt, DerivedKeyMaterial,

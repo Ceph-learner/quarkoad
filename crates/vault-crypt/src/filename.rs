@@ -55,6 +55,56 @@ impl FilenameEncoding {
     }
 }
 
+/// Safe maximum encoded filename length kept below cloud drive 255-character limits.
+pub const CLOUD_MAX_ENCODED_CHARS: usize = 240;
+
+/// Returns a cloud-safe plaintext filename/folder name whose encrypted output fits in `max_encoded_chars`.
+///
+/// Names that already fit are returned unchanged. Oversized names keep their extension (up to 16 bytes)
+/// and append a deterministic 8-hex-char FNV-1a hash suffix so truncated names remain collision-resistant.
+pub fn clamp_segment_for_cloud(
+    segment: &str,
+    encoding: FilenameEncoding,
+    max_encoded_chars: usize,
+) -> String {
+    let raw_bytes = match encoding {
+        FilenameEncoding::Base32Hex => max_encoded_chars.saturating_mul(5) / 8,
+        FilenameEncoding::Base64Url => max_encoded_chars.saturating_mul(6) / 8,
+    };
+    let max_blocks = raw_bytes / BLOCK_SIZE;
+    if max_blocks == 0 {
+        return segment.to_owned();
+    }
+    let max_plain = max_blocks * BLOCK_SIZE - 1;
+    if segment.len() <= max_plain {
+        return segment.to_owned();
+    }
+
+    let (stem, ext) = match segment.rfind('.') {
+        Some(dot)
+            if dot > 0
+                && segment.len() - dot <= 16
+                && !segment[dot..].chars().any(char::is_whitespace) =>
+        {
+            (&segment[..dot], &segment[dot..])
+        }
+        _ => (segment, ""),
+    };
+
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in segment.as_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    let suffix = format!("~{:08x}", (hash ^ (hash >> 32)) as u32);
+    let stem_budget = max_plain.saturating_sub(suffix.len() + ext.len());
+    let mut end = stem.len().min(stem_budget);
+    while end > 0 && !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{suffix}{ext}", &stem[..end])
+}
+
 /// Encrypts a single filename or directory segment in `rclone crypt` `standard` mode.
 pub fn encrypt_segment(
     keys: &DerivedKeyMaterial,
@@ -177,5 +227,37 @@ mod tests {
         let encoded = BASE32HEX_LOWER_NOPAD.encode(&too_long_raw);
         assert!(decrypt_segment(&keys, FilenameEncoding::Base32Hex, &encoded).is_err());
         assert!(encrypt_segment(&keys, FilenameEncoding::Base32Hex, "a/b").is_err());
+    }
+
+    #[test]
+    fn clamp_segment_keeps_short_names_and_bounds_long_unicode_names() {
+        let keys = derive_keys("vault-pw", Some("vault-salt")).expect("keys");
+        for encoding in [FilenameEncoding::Base32Hex, FilenameEncoding::Base64Url] {
+            let short = "普通视频.mp4";
+            assert_eq!(
+                clamp_segment_for_cloud(short, encoding, CLOUD_MAX_ENCODED_CHARS),
+                short
+            );
+
+            let prefix = "超长中文视频名称测试".repeat(8); // 80 Chinese chars = 240 UTF-8 bytes
+            let long_a = format!("{prefix}第一集.mp4");
+            let long_b = format!("{prefix}第二集.mp4");
+
+            let clamped_a = clamp_segment_for_cloud(&long_a, encoding, CLOUD_MAX_ENCODED_CHARS);
+            let clamped_b = clamp_segment_for_cloud(&long_b, encoding, CLOUD_MAX_ENCODED_CHARS);
+            assert!(clamped_a.ends_with(".mp4"));
+            assert_ne!(clamped_a, clamped_b);
+
+            let enc_a = encrypt_segment(&keys, encoding, &clamped_a).expect("encrypt clamped");
+            assert!(
+                enc_a.len() <= CLOUD_MAX_ENCODED_CHARS,
+                "encoded len {} exceeded limit for {encoding:?}",
+                enc_a.len()
+            );
+            assert_eq!(
+                decrypt_segment(&keys, encoding, &enc_a).expect("decrypt clamped"),
+                clamped_a
+            );
+        }
     }
 }

@@ -11,8 +11,9 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vault_crypt::{
-    ciphertext_size, decrypt_chunk, generate_random_nonce, VaultCipher, CHUNK_CIPHERTEXT_SIZE,
-    CHUNK_DATA_SIZE, CHUNK_MAC_SIZE, FILE_HEADER_SIZE, NONCE_SIZE, RCLONE_MAGIC,
+    ciphertext_size, clamp_segment_for_cloud, decrypt_chunk, generate_random_nonce, VaultCipher,
+    CHUNK_CIPHERTEXT_SIZE, CHUNK_DATA_SIZE, CHUNK_MAC_SIZE, CLOUD_MAX_ENCODED_CHARS,
+    FILE_HEADER_SIZE, NONCE_SIZE, RCLONE_MAGIC,
 };
 use vault_store::{UploadPartRecord, UploadTaskRecord, VaultDatabase};
 
@@ -154,7 +155,9 @@ impl TransferManager {
             .ok_or_else(|| TransferError::InvalidTask("invalid file name".to_owned()))?
             .to_owned();
 
-        let encrypted_name = cipher.encrypt_segment(&display_name)?;
+        let safe_name =
+            clamp_segment_for_cloud(&display_name, cipher.encoding(), CLOUD_MAX_ENCODED_CHARS);
+        let encrypted_name = cipher.encrypt_segment(&safe_name)?;
         let initial_nonce = generate_random_nonce()?;
         let pt_size = meta.len();
         let ct_size = ciphertext_size(pt_size);

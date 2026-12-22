@@ -730,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "dev-daemon"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "serde",
@@ -2524,7 +2524,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "player-engine"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "libloading 0.8.9",
  "serde",
@@ -2633,7 +2633,7 @@ checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
 
 [[package]]
 name = "quark-client"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "qrcode",
@@ -2650,7 +2650,7 @@ dependencies = [
 
 [[package]]
 name = "quarkoad"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "player-engine",
  "quark-client",
@@ -3434,7 +3434,7 @@ checksum = "ff7589a1859b09232522bb9edf076ca7fcf14ded96685d3fa629db73023ffbb7"
 
 [[package]]
 name = "stream-proxy"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "bytes",
@@ -4151,7 +4151,7 @@ dependencies = [
 
 [[package]]
 name = "transfer-manager"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "data-encoding",
@@ -4297,7 +4297,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vault-crypt"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aes",
  "crypto_secretbox",
@@ -4310,7 +4310,7 @@ dependencies = [
 
 [[package]]
 name = "vault-store"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "keyring",
  "rusqlite",

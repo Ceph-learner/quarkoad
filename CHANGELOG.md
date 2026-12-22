@@ -5,6 +5,14 @@ All notable changes to Quarkoad will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-23
+
+### Fixed
+- **Long/duplicate cloud filenames showing as gibberish (`未加密文件`)**: added `clamp_segment_for_cloud` (`CLOUD_MAX_ENCODED_CHARS = 240`, preserving file extension + deterministic 8-hex-char FNV-1a suffix) in `vault-crypt` and applied it across uploads, subfolder creation, and rename; added Quark `(1)` / ` (2)` duplicate-suffix decoding in `quark-client::list_decrypted_dir`.
+- **Subfolder drag-and-drop uploading to outer `VaultEnc`**: lifted `crumbs` breadcrumb state into `App.tsx` so dragging files/folders anywhere always targets the exact subfolder currently open in `LibraryView`.
+- **Embedded player audio-only & transparent desktop showing through**: replaced sibling `WS_CHILD` `HWND_BOTTOM` host window (bypassed by `DwmEnableBlurBehindWindow` + WebView2 `(0,0,0,0)`) with an unowned borderless `WS_POPUP` backdrop window driven by a dedicated 60 Hz Win32 message-pump thread positioned directly behind `main_hwnd` in DWM Z-order (with `WDA_EXCLUDEFROMCAPTURE` forwarding), passed `wid` via `mpv_set_option(MPV_FORMAT_INT64)`, and configured `vo=gpu-next,gpu` + `gpu-context=auto` fallback.
+- **Truncated-file recovery UX**: added `rename_vault_entry` command and inline rename bar in `LibraryView`, and enabled `尝试播放` / `外部播放` / `重命名` even on entries whose cloud filenames were truncated before `v0.1.2`.
+
 ## [0.1.1] - 2026-12-21
 
 ### Fixed

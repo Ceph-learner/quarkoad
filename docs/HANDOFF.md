@@ -1,6 +1,14 @@
 # Handoff Guide
 
-## Current Status: v0.1.1 Released (Tagged `v0.1.1`)
+## Current Status: v0.1.2 Bugfix Candidate (Awaiting Review & Tag `v0.1.2`)
+
+### Fixed in v0.1.2 (from Real Windows Screenshots & Feedback)
+- Added `clamp_segment_for_cloud` (`240`-char encoded cap with extension + 8-hex-char FNV-1a hash) and Quark duplicate suffix `(N)` decoding to fix long/duplicate names turning into gibberish `未加密文件`.
+- Lifted `crumbs` into `App.tsx` so drag-and-drop always uploads to the exact open subfolder instead of outer `VaultEnc`.
+- Rewrote Windows `VideoHostWindow` as an unowned `WS_POPUP` backdrop window on a dedicated 60 Hz Win32 GUI thread positioned directly behind `main_hwnd` in DWM Z-order (plus `WDA_EXCLUDEFROMCAPTURE` sync, `MPV_FORMAT_INT64` `wid`, and `vo=gpu-next,gpu` fallback).
+- Added inline `重命名` (`rename_vault_entry`) and allowed playing/external-playing entries whose filenames were truncated prior to `v0.1.2`.
+
+### Previous: v0.1.1 Released (Tagged `v0.1.1`)
 
 ### Fixed in v0.1.1 (from Real Windows Feedback)
 - Fixed drag-and-drop & resume crash (`tokio::spawn` inside sync Tauri commands → `tauri::async_runtime::spawn` + `async fn enqueue_uploads`).

@@ -214,7 +214,7 @@ struct L2Inner {
 
 /// Bounded ciphertext-only disk LRU cache using hashed directory names and atomic writes.
 pub struct L2DiskCache {
-    inner: Mutex<L2Inner>,
+    inner: Arc<Mutex<L2Inner>>,
 }
 
 impl L2DiskCache {
@@ -244,8 +244,47 @@ impl L2DiskCache {
         }
         evict_l2_to_budget(&mut inner);
         Ok(Self {
-            inner: Mutex::new(inner),
+            inner: Arc::new(Mutex::new(inner)),
         })
+    }
+
+    /// Creates the directory and returns immediately while indexing existing `.enc` files on a background thread.
+    pub fn open_lazy(dir: PathBuf, max_bytes: u64, clear_on_exit: bool) -> std::io::Result<Self> {
+        fs::create_dir_all(&dir)?;
+        let inner = Arc::new(Mutex::new(L2Inner {
+            dir: dir.clone(),
+            max_bytes,
+            clear_on_exit,
+            used_bytes: 0,
+            next_seq: 1,
+            files: HashMap::new(),
+            lru: BTreeMap::new(),
+        }));
+        let inner_bg = inner.clone();
+        let _ = std::thread::Builder::new()
+            .name("quarkoad-l2-scan".to_owned())
+            .spawn(move || {
+                let mut existing: Vec<(SystemTime, PathBuf, u64)> = Vec::new();
+                if collect_enc_files(&dir, &mut existing).is_err() {
+                    return;
+                }
+                existing.sort_by_key(|(mtime, _, _)| *mtime);
+                let Ok(mut guard) = inner_bg.lock() else {
+                    return;
+                };
+                for (_, path, size) in existing {
+                    if guard.files.contains_key(&path) {
+                        continue;
+                    }
+                    let seq = guard.next_seq;
+                    guard.next_seq += 1;
+                    guard.used_bytes = guard.used_bytes.saturating_add(size);
+                    guard.lru.insert(seq, path.clone());
+                    guard.files.insert(path, (size, seq));
+                }
+                evict_l2_to_budget(&mut guard);
+            });
+        Ok(Self { inner })
     }
 
     pub fn dir_path(&self) -> Option<PathBuf> {
@@ -433,5 +472,46 @@ fn evict_l2_to_budget(inner: &mut L2Inner) {
                 let _ = fs::remove_dir(parent);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_lazy_serves_existing_chunk_and_evicts_in_background() {
+        let dir = std::env::temp_dir().join(format!(
+            "quarkoad-l2-lazy-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let p0 = chunk_path(&dir, "fidA", 0);
+        let p1 = chunk_path(&dir, "fidA", 1);
+        fs::create_dir_all(p0.parent().unwrap()).unwrap();
+        fs::write(&p0, vec![1u8; 64]).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        fs::write(&p1, vec![2u8; 64]).unwrap();
+
+        let cache = L2DiskCache::open_lazy(dir.clone(), 80, false).expect("open_lazy");
+        assert_eq!(cache.get_chunk("fidA", 1).unwrap().len(), 64);
+
+        let mut evicted = false;
+        for _ in 0..40 {
+            let (used, max_b, _) = cache.stats();
+            if used <= max_b && (!p0.exists() || !p1.exists()) {
+                evicted = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(evicted, "background scan must enforce max_bytes budget");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

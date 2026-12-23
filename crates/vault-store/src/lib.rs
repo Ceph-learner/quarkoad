@@ -11,7 +11,10 @@ pub use credentials::{
     default_credential_store, CredentialStore, MemoryCredentialStore, KEY_QUARK_COOKIE,
     KEY_VAULT_PASSWORD, KEY_VAULT_SALT, SERVICE_NAME,
 };
-pub use db::{PlaybackProgress, UploadPartRecord, UploadTaskRecord, VaultDatabase, VaultProfile};
+pub use db::{
+    EncryptedThumbnailRecord, PlaybackProgress, UploadPartRecord, UploadTaskRecord, VaultDatabase,
+    VaultProfile,
+};
 
 /// Errors returned by `vault-store`.
 #[derive(Debug, Error)]

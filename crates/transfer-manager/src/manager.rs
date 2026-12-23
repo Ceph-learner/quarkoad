@@ -1,13 +1,14 @@
 //! Resumable zero-temp-disk encrypted upload manager.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use quark_client::{QuarkClient, QuarkClientError};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vault_crypt::{
@@ -22,9 +23,36 @@ use crate::protocol::{
     build_complete_auth_meta, build_complete_multipart_xml, build_put_auth_meta,
     content_md5_base64, format_oss_date, RetryPolicy,
 };
-use crate::slicer::{compute_encrypted_hashes_with_progress, read_ciphertext_window};
+use crate::sha1_ctx::Sha1Snapshot;
+use crate::slicer::{compute_encrypted_hashes_and_part_ctxs, read_ciphertext_window};
 
 const DEFAULT_MAX_CONCURRENT: usize = 2;
+const PART_CONCURRENCY: usize = 4;
+const SPEED_WINDOW: Duration = Duration::from_secs(3);
+
+struct RollingSpeed {
+    samples: VecDeque<(Instant, u64)>,
+}
+
+impl RollingSpeed {
+    fn new() -> Self {
+        Self {
+            samples: VecDeque::new(),
+        }
+    }
+
+    fn record_and_rate(&mut self, bytes: u64, now: Instant) -> u64 {
+        self.samples.push_back((now, bytes));
+        let cutoff = now.checked_sub(SPEED_WINDOW).unwrap_or(now);
+        while self.samples.len() > 1 && self.samples.front().is_some_and(|(t, _)| *t < cutoff) {
+            self.samples.pop_front();
+        }
+        let total: u64 = self.samples.iter().map(|(_, b)| *b).sum();
+        let oldest = self.samples.front().map(|(t, _)| *t).unwrap_or(now);
+        let span = now.duration_since(oldest).as_secs_f64().max(0.2);
+        (total as f64 / span) as u64
+    }
+}
 
 fn hash_ctx_setting_key(task_local_id: &str) -> String {
     format!("upload_hash_ctx:{task_local_id}")
@@ -413,44 +441,16 @@ impl TransferManager {
         record.updated_at = now_epoch_secs();
         self.persist_task(&record, progress_cb, 0)?;
 
-        // Phase 1: pre-flight hashing + upload/pre + update/hash (skipped when resuming with upload_id).
+        // Phase 1: upload/pre FIRST (instant math ciphertext_size) so we learn part_size
+        // and skip hashing entirely on rapid-upload hit, then single-pass hash + SHA-1 ctx snapshots.
+        let mut part_snapshots: Vec<Sha1Snapshot> = Vec::new();
         if record.upload_id.is_none() {
             if cancel.is_cancelled() {
                 return Err(TransferError::Paused);
             }
-            record.state = "hashing".to_owned();
-            record.updated_at = now_epoch_secs();
-            self.persist_task(&record, progress_cb, 0)?;
-
-            let hash_path = local_path.clone();
-            let hash_cipher = cipher.clone();
-            let hash_cancel = cancel.clone();
-            let hash_cb = progress_cb.clone();
-            let mut hash_view_rec = record.clone();
-            let hash_started = Instant::now();
-            let hashes = tokio::task::spawn_blocking(move || {
-                compute_encrypted_hashes_with_progress(
-                    &hash_path,
-                    &hash_cipher,
-                    &initial_nonce,
-                    &hash_cancel,
-                    |done, total| {
-                        if let Some(cb) = &hash_cb {
-                            let elapsed = hash_started.elapsed().as_secs_f64().max(0.001);
-                            let speed = (done as f64 / elapsed) as u64;
-                            hash_view_rec.ciphertext_size = total;
-                            hash_view_rec.uploaded_bytes = done;
-                            cb(TransferTaskView::from_record(hash_view_rec.clone(), speed));
-                        }
-                    },
-                )
-            })
-            .await
-            .map_err(|e| TransferError::InvalidTask(format!("hash task join error: {e}")))??;
-            record.plaintext_size = hashes.plaintext_size;
-            record.ciphertext_size = hashes.ciphertext_size;
-            record.state = "running".to_owned();
-            record.uploaded_bytes = 0;
+            let pt_size = std::fs::metadata(&local_path)?.len();
+            record.plaintext_size = pt_size;
+            record.ciphertext_size = ciphertext_size(pt_size);
             record.updated_at = now_epoch_secs();
             self.persist_task(&record, progress_cb, 0)?;
 
@@ -478,6 +478,45 @@ impl TransferManager {
                 }
             }
 
+            let part_size_hint = pre.part_size.max(1024);
+            record.state = "hashing".to_owned();
+            record.updated_at = now_epoch_secs();
+            self.persist_task(&record, progress_cb, 0)?;
+
+            let hash_path = local_path.clone();
+            let hash_cipher = cipher.clone();
+            let hash_cancel = cancel.clone();
+            let hash_cb = progress_cb.clone();
+            let mut hash_view_rec = record.clone();
+            let hash_started = Instant::now();
+            let (hashes, snapshots) = tokio::task::spawn_blocking(move || {
+                compute_encrypted_hashes_and_part_ctxs(
+                    &hash_path,
+                    &hash_cipher,
+                    &initial_nonce,
+                    part_size_hint,
+                    &hash_cancel,
+                    |done, total| {
+                        if let Some(cb) = &hash_cb {
+                            let elapsed = hash_started.elapsed().as_secs_f64().max(0.001);
+                            let speed = (done as f64 / elapsed) as u64;
+                            hash_view_rec.ciphertext_size = total;
+                            hash_view_rec.uploaded_bytes = done;
+                            cb(TransferTaskView::from_record(hash_view_rec.clone(), speed));
+                        }
+                    },
+                )
+            })
+            .await
+            .map_err(|e| TransferError::InvalidTask(format!("hash task join error: {e}")))??;
+            part_snapshots = snapshots;
+            record.plaintext_size = hashes.plaintext_size;
+            record.ciphertext_size = hashes.ciphertext_size;
+            record.state = "running".to_owned();
+            record.uploaded_bytes = 0;
+            record.updated_at = now_epoch_secs();
+            self.persist_task(&record, progress_cb, 0)?;
+
             let hash_resp = self
                 .client
                 .upload_update_hash(&pre.task_id, &hashes.md5_hex, &hashes.sha1_hex)
@@ -504,7 +543,7 @@ impl TransferManager {
             record.obj_key = Some(pre.obj_key);
             record.auth_info = Some(pre.auth_info);
             record.callback_json = Some(pre.callback_json);
-            record.part_size = pre.part_size.max(1024);
+            record.part_size = part_size_hint;
             record.updated_at = now_epoch_secs();
             if !pre.upload_url.is_empty() {
                 if let Ok(db) = self.db.lock() {
@@ -548,8 +587,7 @@ impl TransferManager {
         record.uploaded_bytes = uploaded_bytes;
 
         let total_parts = record.ciphertext_size.div_ceil(part_size) as u32;
-        let started_at = Instant::now();
-        let initial_uploaded = uploaded_bytes;
+        let mut speed_meter = RollingSpeed::new();
         let mut hash_ctx: Option<String> = self
             .db
             .lock()
@@ -566,17 +604,13 @@ impl TransferManager {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "pds.quark.cn".to_owned());
 
-        // Phase 2: stream encrypted ciphertext windows directly into OSS PUT parts.
-        for part_number in 1..=total_parts {
+        // Phase 2a: Upload Part 1 first (without x-oss-hash-ctx) so we can verify whether the
+        // server omits x-oss-hash-ctx or matches our precomputed SHA-1 state bit-for-bit.
+        if !part_etags.contains_key(&1) && total_parts >= 1 {
             if cancel.is_cancelled() {
                 return Err(TransferError::Paused);
             }
-            if part_etags.contains_key(&part_number) {
-                continue;
-            }
-
-            let ct_start = (u64::from(part_number - 1)) * part_size;
-            let ct_len = (record.ciphertext_size - ct_start).min(part_size) as usize;
+            let ct_len = record.ciphertext_size.min(part_size) as usize;
             let slice_path = local_path.clone();
             let slice_cipher = cipher.clone();
             let pt_size = record.plaintext_size;
@@ -586,7 +620,7 @@ impl TransferManager {
                     &slice_cipher,
                     &initial_nonce,
                     pt_size,
-                    ct_start,
+                    0,
                     ct_len,
                 )
             })
@@ -600,19 +634,21 @@ impl TransferManager {
                     &bucket,
                     &upload_host,
                     &obj_key,
-                    part_number,
+                    1,
                     &upload_id,
-                    hash_ctx.as_deref(),
+                    None,
                     &part_bytes,
                     cancel,
                 )
                 .await?;
 
-            if let Some(next_ctx) = part_result.next_hash_ctx {
+            if let Some(next_ctx) = part_result.next_hash_ctx.filter(|s| !s.is_empty()) {
                 hash_ctx = Some(next_ctx.clone());
                 if let Ok(db) = self.db.lock() {
                     let _ = db.set_setting(&hash_ctx_setting_key(task_local_id), &next_ctx);
                 }
+            } else {
+                hash_ctx = None;
             }
 
             self.db
@@ -620,19 +656,245 @@ impl TransferManager {
                 .map_err(|_| TransferError::InvalidTask("db mutex poisoned".to_owned()))?
                 .save_upload_part(&UploadPartRecord {
                     task_local_id: task_local_id.to_owned(),
-                    part_number,
+                    part_number: 1,
                     etag: part_result.etag.clone(),
                     byte_len: ct_len as u64,
                 })?;
 
-            part_etags.insert(part_number, part_result.etag);
+            part_etags.insert(1, part_result.etag);
             uploaded_bytes += ct_len as u64;
             record.uploaded_bytes = uploaded_bytes;
             record.updated_at = now_epoch_secs();
-
-            let elapsed = started_at.elapsed().as_secs_f64().max(0.001);
-            let speed = ((uploaded_bytes - initial_uploaded) as f64 / elapsed) as u64;
+            let speed = speed_meter.record_and_rate(ct_len as u64, Instant::now());
             self.persist_task(&record, progress_cb, speed)?;
+        }
+
+        // Phase 2b: Upload remaining missing parts concurrently when safe, else pipelined sequential.
+        let remaining: Vec<u32> = (2..=total_parts)
+            .filter(|n| !part_etags.contains_key(n))
+            .collect();
+
+        if !remaining.is_empty() {
+            let server_uses_ctx = hash_ctx.as_deref().is_some_and(|s| !s.is_empty());
+            let verified_ctx_match = server_uses_ctx
+                && hash_ctx.as_deref().is_some_and(|srv| {
+                    part_snapshots
+                        .get(1)
+                        .is_some_and(|snap| snap.matches_server_ctx(srv))
+                });
+            let can_parallel = !server_uses_ctx || verified_ctx_match;
+
+            if can_parallel {
+                tracing::debug!(
+                    task = task_local_id,
+                    remaining = remaining.len(),
+                    verified_ctx_match,
+                    "uploading remaining parts concurrently ({PART_CONCURRENCY}-way)"
+                );
+                let part_sem = Arc::new(Semaphore::new(PART_CONCURRENCY));
+                let mut join_set = JoinSet::new();
+                let snapshots_arc = Arc::new(part_snapshots.clone());
+
+                for part_number in remaining {
+                    let permit_sem = part_sem.clone();
+                    let mgr = self.clone();
+                    let task_id_c = task_id.clone();
+                    let auth_info_c = auth_info.clone();
+                    let bucket_c = bucket.clone();
+                    let upload_host_c = upload_host.clone();
+                    let obj_key_c = obj_key.clone();
+                    let upload_id_c = upload_id.clone();
+                    let slice_path = local_path.clone();
+                    let slice_cipher = cipher.clone();
+                    let pt_size = record.plaintext_size;
+                    let ct_total = record.ciphertext_size;
+                    let cancel_c = cancel.clone();
+                    let pre_ctx = if verified_ctx_match {
+                        snapshots_arc
+                            .get((part_number - 1) as usize)
+                            .map(Sha1Snapshot::to_oss_hash_ctx_base64)
+                    } else {
+                        None
+                    };
+
+                    join_set.spawn(async move {
+                        let _permit = permit_sem
+                            .acquire_owned()
+                            .await
+                            .map_err(|_| TransferError::Paused)?;
+                        if cancel_c.is_cancelled() {
+                            return Err(TransferError::Paused);
+                        }
+                        let ct_start = (u64::from(part_number - 1)) * part_size;
+                        let ct_len = (ct_total - ct_start).min(part_size) as usize;
+                        let part_bytes = tokio::task::spawn_blocking(move || {
+                            read_ciphertext_window(
+                                &slice_path,
+                                &slice_cipher,
+                                &initial_nonce,
+                                pt_size,
+                                ct_start,
+                                ct_len,
+                            )
+                        })
+                        .await
+                        .map_err(|e| {
+                            TransferError::InvalidTask(format!("slice task join error: {e}"))
+                        })??;
+                        let res = mgr
+                            .upload_part_with_retry(
+                                &task_id_c,
+                                &auth_info_c,
+                                &bucket_c,
+                                &upload_host_c,
+                                &obj_key_c,
+                                part_number,
+                                &upload_id_c,
+                                pre_ctx.as_deref(),
+                                &part_bytes,
+                                &cancel_c,
+                            )
+                            .await?;
+                        Ok::<(u32, usize, String), TransferError>((part_number, ct_len, res.etag))
+                    });
+                }
+
+                let mut first_err: Option<TransferError> = None;
+                while let Some(joined) = join_set.join_next().await {
+                    match joined {
+                        Ok(Ok((part_number, ct_len, etag))) => {
+                            self.db
+                                .lock()
+                                .map_err(|_| {
+                                    TransferError::InvalidTask("db mutex poisoned".to_owned())
+                                })?
+                                .save_upload_part(&UploadPartRecord {
+                                    task_local_id: task_local_id.to_owned(),
+                                    part_number,
+                                    etag: etag.clone(),
+                                    byte_len: ct_len as u64,
+                                })?;
+                            part_etags.insert(part_number, etag);
+                            uploaded_bytes += ct_len as u64;
+                            record.uploaded_bytes = uploaded_bytes;
+                            record.updated_at = now_epoch_secs();
+                            if verified_ctx_match {
+                                let mut prefix = 0u32;
+                                for p in 1..=total_parts {
+                                    if part_etags.contains_key(&p) {
+                                        prefix = p;
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                if let Some(snap) = part_snapshots.get(prefix as usize) {
+                                    if let Ok(db) = self.db.lock() {
+                                        let _ = db.set_setting(
+                                            &hash_ctx_setting_key(task_local_id),
+                                            &snap.to_oss_hash_ctx_base64(),
+                                        );
+                                    }
+                                }
+                            }
+                            let speed = speed_meter.record_and_rate(ct_len as u64, Instant::now());
+                            self.persist_task(&record, progress_cb, speed)?;
+                        }
+                        Ok(Err(e)) => {
+                            if first_err.is_none() {
+                                first_err = Some(e);
+                                join_set.abort_all();
+                            }
+                        }
+                        Err(e) => {
+                            if first_err.is_none() && !e.is_cancelled() {
+                                first_err = Some(TransferError::InvalidTask(format!(
+                                    "part task join error: {e}"
+                                )));
+                                join_set.abort_all();
+                            }
+                        }
+                    }
+                }
+                if let Some(err) = first_err {
+                    return Err(err);
+                }
+            } else {
+                // Safe fallback: pipelined sequential upload preserving server-provided x-oss-hash-ctx.
+                let spawn_slice = |part_num: u32| {
+                    let ct_start = (u64::from(part_num - 1)) * part_size;
+                    let ct_len = (record.ciphertext_size - ct_start).min(part_size) as usize;
+                    let slice_path = local_path.clone();
+                    let slice_cipher = cipher.clone();
+                    let pt_size = record.plaintext_size;
+                    tokio::task::spawn_blocking(move || {
+                        read_ciphertext_window(
+                            &slice_path,
+                            &slice_cipher,
+                            &initial_nonce,
+                            pt_size,
+                            ct_start,
+                            ct_len,
+                        )
+                        .map(|bytes| (ct_len, bytes))
+                    })
+                };
+
+                let mut prefetched = Some(spawn_slice(remaining[0]));
+                for (idx, &part_number) in remaining.iter().enumerate() {
+                    if cancel.is_cancelled() {
+                        return Err(TransferError::Paused);
+                    }
+                    let (ct_len, part_bytes) = prefetched
+                        .take()
+                        .expect("prefetch initialized")
+                        .await
+                        .map_err(|e| {
+                            TransferError::InvalidTask(format!("slice task join error: {e}"))
+                        })??;
+                    if let Some(&next_part) = remaining.get(idx + 1) {
+                        prefetched = Some(spawn_slice(next_part));
+                    }
+
+                    let part_result = self
+                        .upload_part_with_retry(
+                            &task_id,
+                            &auth_info,
+                            &bucket,
+                            &upload_host,
+                            &obj_key,
+                            part_number,
+                            &upload_id,
+                            hash_ctx.as_deref(),
+                            &part_bytes,
+                            cancel,
+                        )
+                        .await?;
+
+                    if let Some(next_ctx) = part_result.next_hash_ctx {
+                        hash_ctx = Some(next_ctx.clone());
+                        if let Ok(db) = self.db.lock() {
+                            let _ = db.set_setting(&hash_ctx_setting_key(task_local_id), &next_ctx);
+                        }
+                    }
+
+                    self.db
+                        .lock()
+                        .map_err(|_| TransferError::InvalidTask("db mutex poisoned".to_owned()))?
+                        .save_upload_part(&UploadPartRecord {
+                            task_local_id: task_local_id.to_owned(),
+                            part_number,
+                            etag: part_result.etag.clone(),
+                            byte_len: ct_len as u64,
+                        })?;
+
+                    part_etags.insert(part_number, part_result.etag);
+                    uploaded_bytes += ct_len as u64;
+                    record.uploaded_bytes = uploaded_bytes;
+                    record.updated_at = now_epoch_secs();
+                    let speed = speed_meter.record_and_rate(ct_len as u64, Instant::now());
+                    self.persist_task(&record, progress_cb, speed)?;
+                }
+            }
         }
 
         // Phase 3: CompleteMultipartUpload (accepts HTTP 200 or 203) + /file/upload/finish.

@@ -24,6 +24,51 @@ pub const MPV_FORMAT_STRING: c_int = 1;
 pub const MPV_FORMAT_FLAG: c_int = 3;
 pub const MPV_FORMAT_INT64: c_int = 4;
 pub const MPV_FORMAT_DOUBLE: c_int = 5;
+pub const MPV_FORMAT_NODE_MAP: c_int = 8;
+pub const MPV_FORMAT_BYTE_ARRAY: c_int = 9;
+
+/// Matches `struct mpv_byte_array` in `mpv/client.h`.
+#[repr(C)]
+pub struct MpvByteArray {
+    pub data: *mut c_void,
+    pub size: usize,
+}
+
+/// Matches `struct mpv_node_list` in `mpv/client.h`.
+#[repr(C)]
+pub struct MpvNodeList {
+    pub num: c_int,
+    pub values: *mut MpvNode,
+    pub keys: *mut *mut c_char,
+}
+
+/// Matches union `u` inside `struct mpv_node` in `mpv/client.h`.
+#[repr(C)]
+pub union MpvNodeValue {
+    pub string: *mut c_char,
+    pub flag: c_int,
+    pub int64: i64,
+    pub double_: c_double,
+    pub list: *mut MpvNodeList,
+    pub ba: *mut MpvByteArray,
+}
+
+/// Matches `struct mpv_node` in `mpv/client.h`.
+#[repr(C)]
+pub struct MpvNode {
+    pub u: MpvNodeValue,
+    pub format: c_int,
+}
+
+/// Raw video frame copied safely out of `screenshot-raw` before freeing `mpv_node`.
+#[derive(Debug, Clone)]
+pub struct RawVideoFrame {
+    pub width: u32,
+    pub height: u32,
+    pub stride: i64,
+    pub format: String,
+    pub bytes: Vec<u8>,
+}
 
 pub const MPV_EVENT_NONE: c_int = 0;
 pub const MPV_EVENT_SHUTDOWN: c_int = 1;
@@ -63,6 +108,9 @@ type FnGetProperty =
     unsafe extern "C" fn(*mut MpvHandle, *const c_char, c_int, *mut c_void) -> c_int;
 type FnGetPropertyString = unsafe extern "C" fn(*mut MpvHandle, *const c_char) -> *mut c_char;
 type FnCommand = unsafe extern "C" fn(*mut MpvHandle, *const *const c_char) -> c_int;
+type FnCommandRet =
+    unsafe extern "C" fn(*mut MpvHandle, *const *const c_char, *mut MpvNode) -> c_int;
+type FnFreeNodeContents = unsafe extern "C" fn(*mut MpvNode);
 type FnObserveProperty = unsafe extern "C" fn(*mut MpvHandle, u64, *const c_char, c_int) -> c_int;
 type FnWaitEvent = unsafe extern "C" fn(*mut MpvHandle, c_double) -> *mut MpvEvent;
 type FnWakeup = unsafe extern "C" fn(*mut MpvHandle);
@@ -83,6 +131,8 @@ pub struct MpvApi {
     get_property: FnGetProperty,
     get_property_string: FnGetPropertyString,
     command: FnCommand,
+    command_ret: FnCommandRet,
+    free_node_contents: FnFreeNodeContents,
     observe_property: FnObserveProperty,
     wait_event: FnWaitEvent,
     wakeup: FnWakeup,
@@ -116,6 +166,8 @@ impl MpvApi {
             get_property: sym!(b"mpv_get_property\0", FnGetProperty),
             get_property_string: sym!(b"mpv_get_property_string\0", FnGetPropertyString),
             command: sym!(b"mpv_command\0", FnCommand),
+            command_ret: sym!(b"mpv_command_ret\0", FnCommandRet),
+            free_node_contents: sym!(b"mpv_free_node_contents\0", FnFreeNodeContents),
             observe_property: sym!(b"mpv_observe_property\0", FnObserveProperty),
             wait_event: sym!(b"mpv_wait_event\0", FnWaitEvent),
             wakeup: sym!(b"mpv_wakeup\0", FnWakeup),
@@ -295,6 +347,105 @@ impl MpvInstance {
         ptrs.push(ptr::null());
         let code = unsafe { (self.api.command)(self.handle, ptrs.as_ptr()) };
         self.check("mpv_command", code)
+    }
+
+    /// Captures the current video frame via `screenshot-raw video` and copies bytes into Rust memory.
+    pub fn capture_raw_frame(&self) -> Option<RawVideoFrame> {
+        let args = [to_cstr("screenshot-raw").ok()?, to_cstr("video").ok()?];
+        let ptrs = [args[0].as_ptr(), args[1].as_ptr(), ptr::null()];
+        let mut node = MpvNode {
+            u: MpvNodeValue { int64: 0 },
+            format: MPV_FORMAT_NONE,
+        };
+        let code = unsafe { (self.api.command_ret)(self.handle, ptrs.as_ptr(), &mut node) };
+        if code < 0 {
+            return None;
+        }
+        struct NodeGuard<'a> {
+            free: FnFreeNodeContents,
+            node: &'a mut MpvNode,
+        }
+        impl Drop for NodeGuard<'_> {
+            fn drop(&mut self) {
+                unsafe { (self.free)(self.node) };
+            }
+        }
+        let guard = NodeGuard {
+            free: self.api.free_node_contents,
+            node: &mut node,
+        };
+
+        if guard.node.format != MPV_FORMAT_NODE_MAP {
+            return None;
+        }
+        let list_ptr = unsafe { guard.node.u.list };
+        if list_ptr.is_null() {
+            return None;
+        }
+        let list = unsafe { &*list_ptr };
+        if list.num <= 0 || list.values.is_null() || list.keys.is_null() {
+            return None;
+        }
+
+        let mut width: Option<u32> = None;
+        let mut height: Option<u32> = None;
+        let mut stride: Option<i64> = None;
+        let mut format: Option<String> = None;
+        let mut bytes: Option<Vec<u8>> = None;
+
+        for idx in 0..(list.num as usize) {
+            let key_ptr = unsafe { *list.keys.add(idx) };
+            if key_ptr.is_null() {
+                continue;
+            }
+            let key = unsafe { CStr::from_ptr(key_ptr).to_string_lossy() };
+            let val = unsafe { &*list.values.add(idx) };
+            match key.as_ref() {
+                "w" if val.format == MPV_FORMAT_INT64 => {
+                    let v = unsafe { val.u.int64 };
+                    if v > 0 {
+                        width = u32::try_from(v).ok();
+                    }
+                }
+                "h" if val.format == MPV_FORMAT_INT64 => {
+                    let v = unsafe { val.u.int64 };
+                    if v > 0 {
+                        height = u32::try_from(v).ok();
+                    }
+                }
+                "stride" if val.format == MPV_FORMAT_INT64 => {
+                    stride = Some(unsafe { val.u.int64 });
+                }
+                "format" if val.format == MPV_FORMAT_STRING => {
+                    let s_ptr = unsafe { val.u.string };
+                    if !s_ptr.is_null() {
+                        format =
+                            Some(unsafe { CStr::from_ptr(s_ptr).to_string_lossy().into_owned() });
+                    }
+                }
+                "data" if val.format == MPV_FORMAT_BYTE_ARRAY => {
+                    let ba_ptr = unsafe { val.u.ba };
+                    if !ba_ptr.is_null() {
+                        let ba = unsafe { &*ba_ptr };
+                        if !ba.data.is_null() && ba.size > 0 && ba.size <= 64 * 1024 * 1024 {
+                            let slice = unsafe {
+                                std::slice::from_raw_parts(ba.data as *const u8, ba.size)
+                            };
+                            bytes = Some(slice.to_vec());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        Some(RawVideoFrame {
+            width: width?,
+            height: height?,
+            stride: stride?,
+            format: format?,
+            bytes: bytes?,
+        })
     }
 
     pub fn observe_property(&self, name: &str, format: c_int) -> Result<(), PlayerEngineError> {

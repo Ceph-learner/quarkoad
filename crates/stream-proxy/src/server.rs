@@ -9,7 +9,9 @@ use std::task::{Context, Poll};
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::header::{
-    ACCEPT_RANGES, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE,
+    ACCEPT_RANGES, ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS,
+    ACCESS_CONTROL_ALLOW_ORIGIN, ACCESS_CONTROL_EXPOSE_HEADERS, CACHE_CONTROL, CONTENT_LENGTH,
+    CONTENT_RANGE, CONTENT_TYPE, RANGE,
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -45,8 +47,39 @@ pub(crate) struct ServerState {
 
 pub(crate) fn build_router(state: ServerState) -> Router {
     Router::new()
-        .route("/stream/{token}/{fid}", get(handle_get).head(handle_head))
+        .route(
+            "/stream/{token}/{fid}",
+            get(handle_get).head(handle_head).options(handle_options),
+        )
         .with_state(state)
+}
+
+fn insert_cors_headers(headers: &mut HeaderMap) {
+    headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    headers.insert(
+        ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, HEAD, OPTIONS"),
+    );
+    headers.insert(
+        ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("Range"),
+    );
+    headers.insert(
+        ACCESS_CONTROL_EXPOSE_HEADERS,
+        HeaderValue::from_static("Content-Range, Content-Length, Accept-Ranges"),
+    );
+}
+
+async fn handle_options(
+    State(state): State<ServerState>,
+    AxumPath((token, fid)): AxumPath<(String, String)>,
+) -> Response {
+    if let Some(err_resp) = check_request_auth(&state, &token, &fid) {
+        return err_resp;
+    }
+    let mut headers = HeaderMap::new();
+    insert_cors_headers(&mut headers);
+    (StatusCode::NO_CONTENT, headers).into_response()
 }
 
 /// Validates a remote file identifier against path traversal and control characters.
@@ -193,6 +226,7 @@ async fn handle_head(
     };
 
     let mut resp_headers = HeaderMap::new();
+    insert_cors_headers(&mut resp_headers);
     resp_headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     resp_headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp_headers.insert(
@@ -233,6 +267,7 @@ async fn handle_get(
             return range_not_satisfiable(0);
         }
         let mut resp_headers = HeaderMap::new();
+        insert_cors_headers(&mut resp_headers);
         resp_headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
         resp_headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
         resp_headers.insert(
@@ -268,6 +303,7 @@ async fn handle_get(
 
     let out_len = end_inclusive - start + 1;
     let mut resp_headers = HeaderMap::new();
+    insert_cors_headers(&mut resp_headers);
     resp_headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     resp_headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp_headers.insert(

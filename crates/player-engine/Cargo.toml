@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 libloading = { workspace = true }
+png = { version = "0.18", default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

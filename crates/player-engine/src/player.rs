@@ -12,9 +12,9 @@ use serde_json::Value;
 
 use crate::error::PlayerEngineError;
 use crate::ffi::{
-    MpvApi, MpvEventProperty, MpvInstance, MPV_EVENT_END_FILE, MPV_EVENT_FILE_LOADED,
-    MPV_EVENT_PROPERTY_CHANGE, MPV_EVENT_SHUTDOWN, MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG,
-    MPV_FORMAT_STRING,
+    MpvApi, MpvEventProperty, MpvInstance, RawVideoFrame, MPV_EVENT_END_FILE,
+    MPV_EVENT_FILE_LOADED, MPV_EVENT_PROPERTY_CHANGE, MPV_EVENT_SHUTDOWN, MPV_FORMAT_DOUBLE,
+    MPV_FORMAT_FLAG, MPV_FORMAT_STRING,
 };
 use crate::models::{PlaybackState, PlayerControlCommand, TrackInfo};
 use crate::LIBMPV_DLL_NAME;
@@ -213,6 +213,17 @@ impl MpvController {
                 )
             })
         })
+    }
+
+    /// Captures the active video frame and encodes a compact RGB PNG thumbnail in memory.
+    pub fn capture_thumbnail_png(&self, max_w: u32) -> Option<Vec<u8>> {
+        let instance = self
+            .session
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| s.instance.clone()))?;
+        let frame = instance.capture_raw_frame()?;
+        encode_frame_thumbnail_png(&frame, max_w)
     }
 
     /// Loads `stream_url` into the embedded `libmpv` instance (creating it on demand).
@@ -576,5 +587,145 @@ fn emit_state(callback: &Arc<Mutex<Option<StateCallback>>>, state: &Arc<Mutex<Pl
     if let Some(cb) = cb {
         let snapshot = state.lock().map(|s| s.clone()).unwrap_or_default();
         cb(snapshot);
+    }
+}
+
+/// Downsamples a raw `bgr0`/`bgra`/`rgba` video frame bilinearly and encodes an 8-bit RGB PNG.
+pub fn encode_frame_thumbnail_png(frame: &RawVideoFrame, max_w: u32) -> Option<Vec<u8>> {
+    if frame.width == 0 || frame.height == 0 || max_w == 0 {
+        return None;
+    }
+    let bgr_order = match frame.format.as_str() {
+        "bgr0" | "bgra" => true,
+        "rgba" => false,
+        _ => return None,
+    };
+    let abs_stride = frame.stride.unsigned_abs() as usize;
+    let min_row = (frame.width as usize).checked_mul(4)?;
+    if abs_stride < min_row {
+        return None;
+    }
+    let needed = abs_stride.checked_mul(frame.height as usize)?;
+    if frame.bytes.len() < needed {
+        return None;
+    }
+
+    let max_h = (max_w.saturating_mul(9) / 16).max(1);
+    let scale = (f64::from(max_w) / f64::from(frame.width))
+        .min(f64::from(max_h) / f64::from(frame.height))
+        .min(1.0);
+    let out_w = ((f64::from(frame.width) * scale).round() as u32).max(1);
+    let out_h = ((f64::from(frame.height) * scale).round() as u32).max(1);
+
+    let read_rgb = |x: u32, y: u32| -> [f32; 3] {
+        let row = if frame.stride >= 0 {
+            y as usize
+        } else {
+            (frame.height - 1 - y) as usize
+        };
+        let off = row * abs_stride + (x as usize) * 4;
+        if bgr_order {
+            [
+                f32::from(frame.bytes[off + 2]),
+                f32::from(frame.bytes[off + 1]),
+                f32::from(frame.bytes[off]),
+            ]
+        } else {
+            [
+                f32::from(frame.bytes[off]),
+                f32::from(frame.bytes[off + 1]),
+                f32::from(frame.bytes[off + 2]),
+            ]
+        }
+    };
+
+    let mut rgb = Vec::with_capacity((out_w as usize) * (out_h as usize) * 3);
+    let src_max_x = (frame.width - 1) as f64;
+    let src_max_y = (frame.height - 1) as f64;
+    for oy in 0..out_h {
+        let sy = if out_h == 1 {
+            0.0
+        } else {
+            (f64::from(oy) / f64::from(out_h - 1)) * src_max_y
+        };
+        let y0 = sy.floor() as u32;
+        let y1 = (y0 + 1).min(frame.height - 1);
+        let fy = (sy - f64::from(y0)) as f32;
+        for ox in 0..out_w {
+            let sx = if out_w == 1 {
+                0.0
+            } else {
+                (f64::from(ox) / f64::from(out_w - 1)) * src_max_x
+            };
+            let x0 = sx.floor() as u32;
+            let x1 = (x0 + 1).min(frame.width - 1);
+            let fx = (sx - f64::from(x0)) as f32;
+
+            let p00 = read_rgb(x0, y0);
+            let p10 = read_rgb(x1, y0);
+            let p01 = read_rgb(x0, y1);
+            let p11 = read_rgb(x1, y1);
+            for ch in 0..3 {
+                let top = p00[ch] * (1.0 - fx) + p10[ch] * fx;
+                let bot = p01[ch] * (1.0 - fx) + p11[ch] * fx;
+                let val = top * (1.0 - fy) + bot * fy;
+                rgb.push(val.round().clamp(0.0, 255.0) as u8);
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, out_w, out_h);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().ok()?;
+        writer.write_image_data(&rgb).ok()?;
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thumbnail_encoder_handles_positive_and_negative_stride_and_zero_dims() {
+        let zero = RawVideoFrame {
+            width: 0,
+            height: 10,
+            stride: 40,
+            format: "bgr0".to_owned(),
+            bytes: vec![],
+        };
+        assert!(encode_frame_thumbnail_png(&zero, 320).is_none());
+
+        // 4x2 BGRA frame with 4 bytes of row padding (stride = 20)
+        let mut bytes = Vec::new();
+        for y in 0..2u8 {
+            for x in 0..4u8 {
+                bytes.extend_from_slice(&[x * 60, y * 120, 200, 255]);
+            }
+            bytes.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+        }
+        let pos_frame = RawVideoFrame {
+            width: 4,
+            height: 2,
+            stride: 20,
+            format: "bgr0".to_owned(),
+            bytes: bytes.clone(),
+        };
+        let png_pos = encode_frame_thumbnail_png(&pos_frame, 320).expect("pos png");
+        assert!(png_pos.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let neg_frame = RawVideoFrame {
+            width: 4,
+            height: 2,
+            stride: -20,
+            format: "rgba".to_owned(),
+            bytes,
+        };
+        let png_neg = encode_frame_thumbnail_png(&neg_frame, 2).expect("neg png");
+        assert!(png_neg.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 }

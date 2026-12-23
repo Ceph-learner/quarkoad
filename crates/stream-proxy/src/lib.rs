@@ -45,6 +45,7 @@ pub struct StreamProxyConfig {
     pub l2_cache_bytes: u64,
     pub l2_cache_dir: Option<PathBuf>,
     pub l2_clear_on_exit: bool,
+    pub async_l2_scan: bool,
     pub fetch_batch_chunks: u64,
     pub prefetch_chunks: u64,
 }
@@ -57,6 +58,7 @@ impl Default for StreamProxyConfig {
             l2_cache_bytes: DEFAULT_L2_CACHE_BYTES,
             l2_cache_dir: None,
             l2_clear_on_exit: false,
+            async_l2_scan: true,
             fetch_batch_chunks: DEFAULT_FETCH_BATCH_CHUNKS,
             prefetch_chunks: DEFAULT_PREFETCH_CHUNKS,
         }
@@ -113,11 +115,14 @@ impl StreamProxyHandle {
 
         let l1 = Arc::new(L1CipherCache::new(config.l1_cache_bytes));
         let l2 = match config.l2_cache_dir {
-            Some(dir) => Some(Arc::new(L2DiskCache::open(
-                dir,
-                config.l2_cache_bytes,
-                config.l2_clear_on_exit,
-            )?)),
+            Some(dir) => {
+                let cache = if config.async_l2_scan {
+                    L2DiskCache::open_lazy(dir, config.l2_cache_bytes, config.l2_clear_on_exit)?
+                } else {
+                    L2DiskCache::open(dir, config.l2_cache_bytes, config.l2_clear_on_exit)?
+                };
+                Some(Arc::new(cache))
+            }
             None => None,
         };
         let metrics = Arc::new(ProxyMetrics::default());

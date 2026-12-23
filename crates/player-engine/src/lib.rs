@@ -56,7 +56,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
-    use ffi::{MpvEvent, MpvEventProperty};
+    use ffi::{MpvByteArray, MpvEvent, MpvEventProperty, MpvNode, MpvNodeList};
 
     static SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -65,6 +65,9 @@ mod tests {
         if size_of::<usize>() == 8 {
             assert_eq!(size_of::<MpvEvent>(), 24);
             assert_eq!(size_of::<MpvEventProperty>(), 24);
+            assert_eq!(size_of::<MpvNode>(), 16);
+            assert_eq!(size_of::<MpvNodeList>(), 24);
+            assert_eq!(size_of::<MpvByteArray>(), 16);
         }
     }
 

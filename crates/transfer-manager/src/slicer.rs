@@ -13,6 +13,7 @@ use vault_crypt::{
 };
 
 use crate::error::TransferError;
+use crate::sha1_ctx::{Sha1CtxTracker, Sha1Snapshot};
 
 /// Pre-computed hashes over the **encrypted** byte stream (no temporary ciphertext file).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,8 +52,32 @@ pub fn compute_encrypted_hashes_with_progress(
     cipher: &VaultCipher,
     initial_nonce: &[u8; NONCE_SIZE],
     cancel: &CancellationToken,
-    mut on_progress: impl FnMut(u64, u64),
+    on_progress: impl FnMut(u64, u64),
 ) -> Result<EncryptedFileHashes, TransferError> {
+    let (hashes, _) = compute_encrypted_hashes_and_part_ctxs(
+        local_path,
+        cipher,
+        initial_nonce,
+        0,
+        cancel,
+        on_progress,
+    )?;
+    Ok(hashes)
+}
+
+/// Computes encrypted MD5/SHA1 hashes and 64-byte-aligned pre-part `Sha1Snapshot`s in one pass.
+///
+/// Returned `part_snapshots[k]` is the SHA-1 state right before 1-indexed part `k + 1`
+/// (`part_snapshots[0]` is empty/initial, `part_snapshots[1]` is the state after Part 1).
+/// Returns an empty `Vec` when `part_size == 0` or not divisible by 64.
+pub fn compute_encrypted_hashes_and_part_ctxs(
+    local_path: &Path,
+    cipher: &VaultCipher,
+    initial_nonce: &[u8; NONCE_SIZE],
+    part_size: u64,
+    cancel: &CancellationToken,
+    mut on_progress: impl FnMut(u64, u64),
+) -> Result<(EncryptedFileHashes, Vec<Sha1Snapshot>), TransferError> {
     let file = File::open(local_path)?;
     let plaintext_len = file.metadata()?.len();
     let expected_ct_len = ciphertext_size(plaintext_len);
@@ -61,6 +86,15 @@ pub fn compute_encrypted_hashes_with_progress(
     let mut buf = vec![0u8; CHUNK_DATA_SIZE];
     let mut md5 = Md5::new();
     let mut sha1 = Sha1::new();
+    let track_ctx = part_size > 0 && part_size.is_multiple_of(64);
+    let mut ctx_tracker = Sha1CtxTracker::new();
+    let mut part_snapshots = Vec::new();
+    if track_ctx {
+        if let Some(s) = ctx_tracker.snapshot_aligned() {
+            part_snapshots.push(s);
+        }
+    }
+    let mut next_boundary = part_size;
     let mut total_read = 0u64;
     let mut last_reported = 0u64;
     const REPORT_INTERVAL_BYTES: u64 = 4 * 1024 * 1024;
@@ -75,6 +109,24 @@ pub fn compute_encrypted_hashes_with_progress(
         }
         md5.update(&buf[..n]);
         sha1.update(&buf[..n]);
+        if track_ctx {
+            let mut offset = 0usize;
+            while offset < n {
+                let current_pos = total_read + offset as u64;
+                let to_boundary = next_boundary.saturating_sub(current_pos);
+                let step = (n - offset).min(to_boundary as usize);
+                let chunk_step = if step == 0 { n - offset } else { step };
+                ctx_tracker.update(&buf[offset..offset + chunk_step]);
+                offset += chunk_step;
+                let after_pos = total_read + offset as u64;
+                if after_pos == next_boundary && after_pos < expected_ct_len {
+                    if let Some(snap) = ctx_tracker.snapshot_aligned() {
+                        part_snapshots.push(snap);
+                    }
+                    next_boundary = next_boundary.saturating_add(part_size);
+                }
+            }
+        }
         total_read += n as u64;
         if total_read.saturating_sub(last_reported) >= REPORT_INTERVAL_BYTES {
             last_reported = total_read;
@@ -89,12 +141,15 @@ pub fn compute_encrypted_hashes_with_progress(
     }
     on_progress(total_read, expected_ct_len);
 
-    Ok(EncryptedFileHashes {
-        plaintext_size: plaintext_len,
-        ciphertext_size: expected_ct_len,
-        md5_hex: data_encoding::HEXLOWER.encode(&md5.finalize()),
-        sha1_hex: data_encoding::HEXLOWER.encode(&sha1.finalize()),
-    })
+    Ok((
+        EncryptedFileHashes {
+            plaintext_size: plaintext_len,
+            ciphertext_size: expected_ct_len,
+            md5_hex: data_encoding::HEXLOWER.encode(&md5.finalize()),
+            sha1_hex: data_encoding::HEXLOWER.encode(&sha1.finalize()),
+        },
+        part_snapshots,
+    ))
 }
 
 /// Produces the exact encrypted bytes in `[ct_start, ct_start + ct_len)` directly via O(1) seek.

@@ -69,6 +69,18 @@ pub struct PlaybackProgress {
     pub updated_at: i64,
 }
 
+/// Encrypted thumbnail blob stored locally (never plaintext on disk).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncryptedThumbnailRecord {
+    pub fid: String,
+    pub nonce_hex: String,
+    pub mime: String,
+    pub enc_blob: Vec<u8>,
+    pub updated_at: i64,
+}
+
+const MAX_THUMBNAIL_ROWS: i64 = 500;
+
 /// SQLite-backed store for vault metadata, upload resume state, and playback positions.
 pub struct VaultDatabase {
     conn: Connection,
@@ -163,6 +175,14 @@ impl VaultDatabase {
             CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS vault_thumbnails (
+                fid TEXT PRIMARY KEY,
+                nonce_hex TEXT NOT NULL,
+                mime TEXT NOT NULL,
+                enc_blob BLOB NOT NULL,
+                updated_at INTEGER NOT NULL
             );",
         )?;
         self.conn.execute(
@@ -460,6 +480,80 @@ impl VaultDatabase {
         )?;
         Ok(changed)
     }
+
+    pub fn save_encrypted_thumbnail(
+        &self,
+        rec: &EncryptedThumbnailRecord,
+    ) -> Result<(), VaultStoreError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO vault_thumbnails (fid, nonce_hex, mime, enc_blob, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5);",
+            params![
+                rec.fid,
+                rec.nonce_hex,
+                rec.mime,
+                rec.enc_blob,
+                rec.updated_at
+            ],
+        )?;
+        // Cap stored thumbnail rows to the most recent MAX_THUMBNAIL_ROWS entries.
+        self.conn.execute(
+            "DELETE FROM vault_thumbnails
+             WHERE fid IN (
+                 SELECT fid FROM vault_thumbnails
+                 ORDER BY updated_at DESC
+                 LIMIT -1 OFFSET ?1
+             );",
+            params![MAX_THUMBNAIL_ROWS],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_encrypted_thumbnails(
+        &self,
+        fids: &[String],
+    ) -> Result<Vec<EncryptedThumbnailRecord>, VaultStoreError> {
+        if fids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT fid, nonce_hex, mime, enc_blob, updated_at
+             FROM vault_thumbnails WHERE fid = ?1;",
+        )?;
+        let mut out = Vec::new();
+        for fid in fids {
+            if let Some(rec) = stmt
+                .query_row(params![fid], |row| {
+                    Ok(EncryptedThumbnailRecord {
+                        fid: row.get(0)?,
+                        nonce_hex: row.get(1)?,
+                        mime: row.get(2)?,
+                        enc_blob: row.get(3)?,
+                        updated_at: row.get(4)?,
+                    })
+                })
+                .optional()?
+            {
+                out.push(rec);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn has_thumbnail(&self, fid: &str) -> Result<bool, VaultStoreError> {
+        let exists: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM vault_thumbnails WHERE fid = ?1;",
+            params![fid],
+            |row| row.get(0),
+        )?;
+        Ok(exists > 0)
+    }
+
+    pub fn delete_thumbnail(&self, fid: &str) -> Result<(), VaultStoreError> {
+        self.conn
+            .execute("DELETE FROM vault_thumbnails WHERE fid = ?1;", params![fid])?;
+        Ok(())
+    }
 }
 
 fn row_to_upload_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<UploadTaskRecord> {
@@ -530,5 +624,44 @@ mod tests {
             db.get_upload_task("t4").unwrap().unwrap().state,
             "completed"
         );
+    }
+
+    #[test]
+    fn encrypted_thumbnails_crud_and_cap_pruning() {
+        let db = VaultDatabase::open_in_memory().unwrap();
+        assert!(!db.has_thumbnail("f1").unwrap());
+
+        let rec = EncryptedThumbnailRecord {
+            fid: "f1".to_owned(),
+            nonce_hex: "aa".repeat(24),
+            mime: "image/webp".to_owned(),
+            enc_blob: vec![1, 2, 3, 4],
+            updated_at: 1000,
+        };
+        db.save_encrypted_thumbnail(&rec).unwrap();
+        assert!(db.has_thumbnail("f1").unwrap());
+        let batch = db
+            .get_encrypted_thumbnails(&["f1".to_owned(), "missing".to_owned()])
+            .unwrap();
+        assert_eq!(batch, vec![rec]);
+
+        db.delete_thumbnail("f1").unwrap();
+        assert!(!db.has_thumbnail("f1").unwrap());
+
+        // Insert 505 records and verify oldest 5 are pruned.
+        for i in 0..505i64 {
+            db.save_encrypted_thumbnail(&EncryptedThumbnailRecord {
+                fid: format!("k{i}"),
+                nonce_hex: "bb".repeat(24),
+                mime: "image/png".to_owned(),
+                enc_blob: vec![0u8; 8],
+                updated_at: i,
+            })
+            .unwrap();
+        }
+        assert!(!db.has_thumbnail("k0").unwrap());
+        assert!(!db.has_thumbnail("k4").unwrap());
+        assert!(db.has_thumbnail("k5").unwrap());
+        assert!(db.has_thumbnail("k504").unwrap());
     }
 }

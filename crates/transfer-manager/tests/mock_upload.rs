@@ -35,6 +35,18 @@ struct MockOssState {
     corrupt_cdn_byte: bool,
     part_size: u64,
     base_url: String,
+    hash_ctx_mode: HashCtxMode,
+    max_inflight: usize,
+    cur_inflight: usize,
+    verified_ctxs: BTreeMap<u32, String>,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum HashCtxMode {
+    #[default]
+    Synthetic,
+    None,
+    RealSha1,
 }
 
 async fn spawn_mock_oss(state: Arc<Mutex<MockOssState>>) -> (String, tokio::task::JoinHandle<()>) {
@@ -109,47 +121,81 @@ async fn oss_put_part(
         .get("partNumber")
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
+    let (mode, expected_ctx, req_hash_ctx, early_resp) = {
+        let mut st = state.lock().unwrap();
+        st.put_part_numbers.push(part_num);
+        st.cur_inflight += 1;
+        if st.cur_inflight > st.max_inflight {
+            st.max_inflight = st.cur_inflight;
+        }
+        if headers
+            .get("x-oss-user-agent")
+            .and_then(|v| v.to_str().ok())
+            == Some(quark_client::OSS_USER_AGENT)
+        {
+            st.saw_put_oss_ua = true;
+        }
+
+        let req_hash_ctx = headers
+            .get("x-oss-hash-ctx")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let mut early = None;
+        if part_num == 2 {
+            st.saw_hash_ctx_on_part2 = req_hash_ctx.clone();
+            if st.fail_part2_503_remaining > 0 {
+                st.fail_part2_503_remaining -= 1;
+                st.cur_inflight = st.cur_inflight.saturating_sub(1);
+                early = Some((StatusCode::SERVICE_UNAVAILABLE, "transient").into_response());
+            }
+        }
+        if early.is_none() && part_num == 3 {
+            st.saw_hash_ctx_on_part3 = req_hash_ctx.clone();
+            if st.fail_part3_permanently {
+                st.cur_inflight = st.cur_inflight.saturating_sub(1);
+                early = Some((StatusCode::INTERNAL_SERVER_ERROR, "injected fault").into_response());
+            }
+        }
+        let mode = st.hash_ctx_mode;
+        let expected_ctx = st.verified_ctxs.get(&part_num).cloned();
+        if early.is_none() {
+            st.parts.insert(part_num, body.to_vec());
+        }
+        (mode, expected_ctx, req_hash_ctx, early)
+    };
+    if let Some(resp) = early_resp {
+        return resp;
+    }
+
+    if mode == HashCtxMode::None || mode == HashCtxMode::RealSha1 {
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    }
+
     let mut st = state.lock().unwrap();
-    st.put_part_numbers.push(part_num);
-    if headers
-        .get("x-oss-user-agent")
-        .and_then(|v| v.to_str().ok())
-        == Some(quark_client::OSS_USER_AGENT)
-    {
-        st.saw_put_oss_ua = true;
+    st.cur_inflight = st.cur_inflight.saturating_sub(1);
+    if mode == HashCtxMode::RealSha1 && part_num >= 2 && req_hash_ctx != expected_ctx {
+        return (StatusCode::BAD_REQUEST, "hash ctx mismatch").into_response();
     }
 
-    if part_num == 2 {
-        st.saw_hash_ctx_on_part2 = headers
-            .get("x-oss-hash-ctx")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
-        if st.fail_part2_503_remaining > 0 {
-            st.fail_part2_503_remaining -= 1;
-            return (StatusCode::SERVICE_UNAVAILABLE, "transient").into_response();
-        }
-    }
-
-    if part_num == 3 {
-        st.saw_hash_ctx_on_part3 = headers
-            .get("x-oss-hash-ctx")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
-        if st.fail_part3_permanently {
-            return (StatusCode::INTERNAL_SERVER_ERROR, "injected fault").into_response();
-        }
-    }
-
-    st.parts.insert(part_num, body.to_vec());
     let mut resp_headers = HeaderMap::new();
     resp_headers.insert(
         header::ETAG,
         format!("\"etag-part-{part_num}\"").parse().unwrap(),
     );
-    resp_headers.insert(
-        "x-oss-hash-ctx",
-        format!("ctx-after-{part_num}").parse().unwrap(),
-    );
+    match mode {
+        HashCtxMode::Synthetic => {
+            resp_headers.insert(
+                "x-oss-hash-ctx",
+                format!("ctx-after-{part_num}").parse().unwrap(),
+            );
+        }
+        HashCtxMode::RealSha1 => {
+            if let Some(ctx_val) = st.verified_ctxs.get(&(part_num + 1)) {
+                resp_headers.insert("x-oss-hash-ctx", ctx_val.parse().unwrap());
+            }
+        }
+        HashCtxMode::None => {}
+    }
     (StatusCode::OK, resp_headers, "").into_response()
 }
 
@@ -394,5 +440,123 @@ async fn streaming_upload_resume_retry_and_verification() {
     assert!(matches!(v_err, TransferError::VerificationFailed(_)));
 
     server.abort();
+    let _ = fs::remove_dir_all(&test_dir);
+}
+
+#[tokio::test]
+async fn concurrent_upload_without_hash_ctx_and_with_verified_sha1_ctx() {
+    let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+    let test_dir =
+        std::env::temp_dir().join(format!("quarkoad-m3-par-{}-{seq}", std::process::id()));
+    let _ = fs::remove_dir_all(&test_dir);
+    fs::create_dir_all(&test_dir).unwrap();
+
+    let plain = deterministic_data(900 * 1024); // 900 KiB -> 7 parts at 128 KiB (64-byte aligned)
+    let src_path = test_dir.join("parallel_test.mp4");
+    fs::write(&src_path, &plain).unwrap();
+    let cipher = VaultCipher::new(
+        "par-pass",
+        Some("par-salt-123456"),
+        FilenameEncoding::Base32Hex,
+    )
+    .unwrap();
+
+    // Case A: server omits x-oss-hash-ctx -> 4-way concurrent uploads
+    let oss_no_ctx = Arc::new(Mutex::new(MockOssState {
+        part_size: 128 * 1024,
+        hash_ctx_mode: HashCtxMode::None,
+        ..Default::default()
+    }));
+    let (base_a, srv_a) = spawn_mock_oss(oss_no_ctx.clone()).await;
+    let client_a = QuarkClient::with_endpoints(QuarkEndpoints {
+        uop_base: base_a.clone(),
+        pan_base: base_a.clone(),
+        drive_pc_base: format!("{base_a}/pc"),
+        drive_web_base: format!("{base_a}/web"),
+        oss_base_override: Some(format!("{base_a}/oss")),
+    })
+    .unwrap();
+    client_a.set_cookie_header("__pus=abc; __puus=def");
+    let db_a = Arc::new(Mutex::new(VaultDatabase::open_in_memory().unwrap()));
+    let mgr_a = TransferManager::new(client_a, db_a);
+    let task_a = mgr_a.enqueue_file(&src_path, "root", &cipher).unwrap();
+    mgr_a
+        .run_task(&task_a.id, cipher.clone(), VerifyMode::None, None)
+        .await
+        .expect("concurrent no-ctx upload");
+    assert!(
+        oss_no_ctx.lock().unwrap().max_inflight >= 2,
+        "expected concurrent part uploads when server omits x-oss-hash-ctx"
+    );
+    srv_a.abort();
+
+    // Case B: server returns real matching SHA-1 x-oss-hash-ctx -> self-verified 4-way concurrent
+    let oss_ctx = Arc::new(Mutex::new(MockOssState {
+        part_size: 128 * 1024,
+        hash_ctx_mode: HashCtxMode::RealSha1,
+        ..Default::default()
+    }));
+    let (base_b, srv_b) = spawn_mock_oss(oss_ctx.clone()).await;
+    let client_b = QuarkClient::with_endpoints(QuarkEndpoints {
+        uop_base: base_b.clone(),
+        pan_base: base_b.clone(),
+        drive_pc_base: format!("{base_b}/pc"),
+        drive_web_base: format!("{base_b}/web"),
+        oss_base_override: Some(format!("{base_b}/oss")),
+    })
+    .unwrap();
+    client_b.set_cookie_header("__pus=abc; __puus=def");
+    let db_b = Arc::new(Mutex::new(VaultDatabase::open_in_memory().unwrap()));
+    let mgr_b = TransferManager::new(client_b, db_b);
+    let task_b = mgr_b.enqueue_file(&src_path, "root", &cipher).unwrap();
+    let nonce_bytes: [u8; 24] = data_encoding::HEXLOWER
+        .decode(task_b.initial_nonce_hex.as_bytes())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let (_, snaps) = transfer_manager::compute_encrypted_hashes_and_part_ctxs(
+        &src_path,
+        &cipher,
+        &nonce_bytes,
+        128 * 1024,
+        &cancel,
+        |_, _| {},
+    )
+    .unwrap();
+    {
+        let mut st = oss_ctx.lock().unwrap();
+        for (idx, snap) in snaps.iter().enumerate().skip(1) {
+            st.verified_ctxs
+                .insert((idx + 1) as u32, snap.to_oss_hash_ctx_base64());
+        }
+    }
+    mgr_b
+        .run_task(
+            &task_b.id,
+            cipher.clone(),
+            VerifyMode::SampleHeaderAndTail,
+            None,
+        )
+        .await
+        .expect("self-verified concurrent sha1-ctx upload");
+    {
+        let st = oss_ctx.lock().unwrap();
+        assert!(
+            st.max_inflight >= 2,
+            "expected verified concurrent uploads (max_inflight={})",
+            st.max_inflight
+        );
+        let mut dec = DecryptingReader::new(
+            Cursor::new(&st.assembled),
+            cipher,
+            st.assembled.len() as u64,
+        )
+        .expect("decrypt");
+        let mut out = Vec::new();
+        dec.read_to_end(&mut out).unwrap();
+        assert_eq!(out, plain);
+    }
+    srv_b.abort();
     let _ = fs::remove_dir_all(&test_dir);
 }

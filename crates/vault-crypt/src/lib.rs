@@ -24,9 +24,10 @@ pub use keys::{
 pub use obscure::{obscure, reveal};
 pub use recovery::{export_rclone_conf, export_recovery_guide_zh};
 pub use stream::{
-    ciphertext_size, ciphertext_span_for_plaintext_range, decrypt_chunk, encrypt_chunk,
-    plaintext_size, CiphertextSpan, DecryptingReader, EncryptingReader, CHUNK_CIPHERTEXT_SIZE,
-    CHUNK_DATA_SIZE, CHUNK_MAC_SIZE, FILE_HEADER_SIZE, RCLONE_MAGIC,
+    ciphertext_size, ciphertext_span_for_plaintext_range, decrypt_chunk, encrypt_chunk, open_blob,
+    plaintext_size, seal_blob, CiphertextSpan, DecryptingReader, EncryptingReader,
+    CHUNK_CIPHERTEXT_SIZE, CHUNK_DATA_SIZE, CHUNK_MAC_SIZE, FILE_HEADER_SIZE, MAX_SEALED_BLOB_SIZE,
+    RCLONE_MAGIC,
 };
 
 /// High-level `rclone crypt` cipher handle holding zeroize-on-drop derived keys.

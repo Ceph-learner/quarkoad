@@ -75,6 +75,8 @@ pub struct DecryptedEntry {
     pub ciphertext_size: u64,
     pub plaintext_size: u64,
     pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_issue: Option<String>,
 }
 
 /// Cached PC high-speed download link for a remote file.

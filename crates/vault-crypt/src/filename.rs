@@ -55,40 +55,62 @@ impl FilenameEncoding {
     }
 }
 
-/// Safe maximum encoded filename length kept below cloud drive 255-character limits.
-pub const CLOUD_MAX_ENCODED_CHARS: usize = 240;
+/// Safe maximum encoded filename length kept well below cloud drive ~200-255 char limits
+/// (leaves ample headroom for duplicate suffixes appended by Quark Drive).
+pub const CLOUD_MAX_ENCODED_CHARS: usize = 160;
+
+fn sanitize_cloud_segment(segment: &str) -> String {
+    let mut cleaned: String = segment
+        .chars()
+        .map(|c| match c {
+            '\0'..='\x1f' | '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            _ => c,
+        })
+        .collect();
+    while cleaned.ends_with([' ', '.']) {
+        cleaned.pop();
+    }
+    if cleaned.is_empty() {
+        "_".to_owned()
+    } else {
+        cleaned
+    }
+}
 
 /// Returns a cloud-safe plaintext filename/folder name whose encrypted output fits in `max_encoded_chars`.
 ///
-/// Names that already fit are returned unchanged. Oversized names keep their extension (up to 16 bytes)
-/// and append a deterministic 8-hex-char FNV-1a hash suffix so truncated names remain collision-resistant.
+/// Illegal path/control characters are replaced with `_` and trailing dots/spaces are trimmed.
+/// Clean names that already fit are returned unchanged. Oversized names keep their extension
+/// (up to 16 bytes) and append a deterministic 8-hex-char FNV-1a hash suffix so truncated names
+/// remain collision-resistant.
 pub fn clamp_segment_for_cloud(
     segment: &str,
     encoding: FilenameEncoding,
     max_encoded_chars: usize,
 ) -> String {
+    let sanitized = sanitize_cloud_segment(segment);
     let raw_bytes = match encoding {
         FilenameEncoding::Base32Hex => max_encoded_chars.saturating_mul(5) / 8,
         FilenameEncoding::Base64Url => max_encoded_chars.saturating_mul(6) / 8,
     };
     let max_blocks = raw_bytes / BLOCK_SIZE;
     if max_blocks == 0 {
-        return segment.to_owned();
+        return sanitized;
     }
     let max_plain = max_blocks * BLOCK_SIZE - 1;
-    if segment.len() <= max_plain {
-        return segment.to_owned();
+    if sanitized.len() <= max_plain {
+        return sanitized;
     }
 
-    let (stem, ext) = match segment.rfind('.') {
+    let (stem, ext) = match sanitized.rfind('.') {
         Some(dot)
             if dot > 0
-                && segment.len() - dot <= 16
-                && !segment[dot..].chars().any(char::is_whitespace) =>
+                && sanitized.len() - dot <= 16
+                && !sanitized[dot..].chars().any(char::is_whitespace) =>
         {
-            (&segment[..dot], &segment[dot..])
+            (&sanitized[..dot], &sanitized[dot..])
         }
-        _ => (segment, ""),
+        _ => (sanitized.as_str(), ""),
     };
 
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -238,8 +260,16 @@ mod tests {
                 clamp_segment_for_cloud(short, encoding, CLOUD_MAX_ENCODED_CHARS),
                 short
             );
+            assert_eq!(
+                clamp_segment_for_cloud(
+                    "bad:name*?\"<>|/\\test.mp4 .",
+                    encoding,
+                    CLOUD_MAX_ENCODED_CHARS
+                ),
+                "bad_name________test.mp4"
+            );
 
-            let prefix = "超长中文视频名称测试".repeat(8); // 80 Chinese chars = 240 UTF-8 bytes
+            let prefix = "超长中文视频名称测试".repeat(5); // 50 Chinese chars = 150 UTF-8 bytes
             let long_a = format!("{prefix}第一集.mp4");
             let long_b = format!("{prefix}第二集.mp4");
 
@@ -251,8 +281,9 @@ mod tests {
             let enc_a = encrypt_segment(&keys, encoding, &clamped_a).expect("encrypt clamped");
             assert!(
                 enc_a.len() <= CLOUD_MAX_ENCODED_CHARS,
-                "encoded len {} exceeded limit for {encoding:?}",
-                enc_a.len()
+                "encoded len {} exceeded limit {} for {encoding:?}",
+                enc_a.len(),
+                CLOUD_MAX_ENCODED_CHARS
             );
             assert_eq!(
                 decrypt_segment(&keys, encoding, &enc_a).expect("decrypt clamped"),

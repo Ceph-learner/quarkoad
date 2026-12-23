@@ -79,6 +79,8 @@ impl QuarkClient {
         let http = Client::builder()
             .cookie_store(false)
             .user_agent(PC_USER_AGENT)
+            .pool_max_idle_per_host(8)
+            .tcp_nodelay(true)
             .connect_timeout(Duration::from_secs(20))
             .read_timeout(Duration::from_secs(90))
             .build()?;
@@ -416,7 +418,7 @@ impl QuarkClient {
 
         let mut entries = Vec::with_capacity(all_items.len());
         for item in all_items {
-            let (display_name, encrypted_valid, plaintext_size) =
+            let (display_name, encrypted_valid, plaintext_size, name_issue) =
                 match decrypt_entry_name(&item.file_name, cipher) {
                     Ok(plain_name) => {
                         let plain_size = if item.is_dir {
@@ -424,9 +426,14 @@ impl QuarkClient {
                         } else {
                             vault_crypt::plaintext_size(item.size).unwrap_or(0)
                         };
-                        (plain_name, true, plain_size)
+                        (plain_name, true, plain_size, None)
                     }
-                    Err(_) => (item.file_name.clone(), false, item.size),
+                    Err(()) => (
+                        item.file_name.clone(),
+                        false,
+                        item.size,
+                        Some(diagnose_name_issue(&item.file_name, cipher.encoding())),
+                    ),
                 };
 
             entries.push(DecryptedEntry {
@@ -439,6 +446,7 @@ impl QuarkClient {
                 ciphertext_size: item.size,
                 plaintext_size,
                 updated_at: item.updated_at,
+                name_issue,
             });
         }
         Ok(entries)
@@ -519,7 +527,7 @@ impl QuarkClient {
     /// Renames a remote file or folder.
     pub async fn rename_file(&self, fid: &str, new_name: &str) -> Result<(), QuarkClientError> {
         let url = format!(
-            "{}/1/clouddrive/file/rename?pr=ucpro&fr=pc",
+            "{}/1/clouddrive/file/rename?pr=ucpro&fr=pc&uc_param_str=",
             self.endpoints.drive_pc_base
         );
         let payload = json!({
@@ -1024,23 +1032,73 @@ fn now_epoch_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn decrypt_entry_name(encoded: &str, cipher: &VaultCipher) -> Result<String, ()> {
-    if let Ok(plain) = cipher.decrypt_segment(encoded) {
-        return Ok(plain);
-    }
-    // Quark Drive appends `(1)` or ` (2)` on duplicate encrypted names inside the same folder.
+fn strip_quark_duplicate_suffix(encoded: &str) -> Option<(&str, String)> {
+    // ASCII `(N)` or ` (N)`
     if let Some(stripped) = encoded.strip_suffix(')') {
         if let Some(open_idx) = stripped.rfind('(') {
             let num = &stripped[open_idx + 1..];
             if !num.is_empty() && num.len() <= 6 && num.bytes().all(|b| b.is_ascii_digit()) {
-                let stem = stripped[..open_idx].trim_end();
-                if let Ok(plain) = cipher.decrypt_segment(stem) {
-                    return Ok(format!("{plain} (副本{num})"));
-                }
+                return Some((stripped[..open_idx].trim_end(), format!(" (副本{num})")));
             }
         }
     }
+    // Full-width Chinese `（N）` or ` （N）`
+    if let Some(stripped) = encoded.strip_suffix('）') {
+        if let Some(open_idx) = stripped.rfind('（') {
+            let num = &stripped[open_idx + '（'.len_utf8()..];
+            if !num.is_empty() && num.len() <= 6 && num.bytes().all(|b| b.is_ascii_digit()) {
+                return Some((stripped[..open_idx].trim_end(), format!(" (副本{num})")));
+            }
+        }
+    }
+    // Timestamp conflict suffix `_YYYYMMDD_HHMMSS` (16 bytes)
+    if encoded.len() > 16 {
+        let (stem, suffix) = encoded.split_at(encoded.len() - 16);
+        let b = suffix.as_bytes();
+        if b[0] == b'_'
+            && b[9] == b'_'
+            && b[1..9].iter().all(|c| c.is_ascii_digit())
+            && b[10..16].iter().all(|c| c.is_ascii_digit())
+        {
+            return Some((stem, format!(" (副本{})", &suffix[1..])));
+        }
+    }
+    None
+}
+
+fn decrypt_entry_name(encoded: &str, cipher: &VaultCipher) -> Result<String, ()> {
+    if let Ok(plain) = cipher.decrypt_segment(encoded) {
+        return Ok(plain);
+    }
+    if let Some((stem, label)) = strip_quark_duplicate_suffix(encoded) {
+        if let Ok(plain) = cipher.decrypt_segment(stem) {
+            return Ok(format!("{plain}{label}"));
+        }
+    }
     Err(())
+}
+
+fn diagnose_name_issue(encoded: &str, encoding: vault_crypt::FilenameEncoding) -> String {
+    let char_len = encoded.chars().count();
+    let charset_ok = match encoding {
+        vault_crypt::FilenameEncoding::Base32Hex => encoded
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'v' | b'A'..=b'V')),
+        vault_crypt::FilenameEncoding::Base64Url => encoded
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+    };
+    if !charset_ok {
+        return format!("云端名长 {char_len} 字符（包含非加密字符或未加密文件）");
+    }
+    let raw_bytes = match encoding {
+        vault_crypt::FilenameEncoding::Base32Hex => (char_len * 5) / 8,
+        vault_crypt::FilenameEncoding::Base64Url => (char_len * 6) / 8,
+    };
+    if raw_bytes == 0 || !raw_bytes.is_multiple_of(16) || char_len >= 180 {
+        return format!("云端名长 {char_len} 字符（疑似超出夸克上限被截断，点重命名可立即修复）");
+    }
+    format!("云端名长 {char_len} 字符（可能由其他密码/盐加密或已被网盘改名）")
 }
 
 fn truncate_body(s: &str) -> String {
@@ -1074,6 +1132,28 @@ mod tests {
             decrypt_entry_name(&format!("{enc} (2)"), &cipher).unwrap(),
             "旅行录像.mp4 (副本2)"
         );
+        assert_eq!(
+            decrypt_entry_name(&format!("{enc}（3）"), &cipher).unwrap(),
+            "旅行录像.mp4 (副本3)"
+        );
+        assert_eq!(
+            decrypt_entry_name(&format!("{enc}_20261223_221501"), &cipher).unwrap(),
+            "旅行录像.mp4 (副本20261223_221501)"
+        );
         assert!(decrypt_entry_name("plain_video.mp4", &cipher).is_err());
+
+        let truncated = "n".repeat(250);
+        assert!(
+            diagnose_name_issue(&truncated, FilenameEncoding::Base32Hex).contains("截断"),
+            "expected truncation hint"
+        );
+        assert!(
+            diagnose_name_issue("plain_video.mp4", FilenameEncoding::Base32Hex)
+                .contains("非加密字符")
+        );
+        let short_wrong = "a".repeat(26);
+        assert!(
+            diagnose_name_issue(&short_wrong, FilenameEncoding::Base32Hex).contains("其他密码/盐")
+        );
     }
 }

@@ -141,6 +141,41 @@ pub fn decrypt_chunk(
         .map_err(|_| VaultCryptError::AuthenticationFailed)
 }
 
+/// Maximum size for authenticated small binary blobs such as local encrypted thumbnails (256 KiB).
+pub const MAX_SEALED_BLOB_SIZE: usize = 256 * 1024;
+
+/// Encrypts a small arbitrary local blob (e.g. thumbnail) with XSalsa20-Poly1305.
+pub fn seal_blob(
+    keys: &DerivedKeyMaterial,
+    nonce: &[u8; NONCE_SIZE],
+    plaintext: &[u8],
+) -> Result<Vec<u8>, VaultCryptError> {
+    if plaintext.is_empty() || plaintext.len() > MAX_SEALED_BLOB_SIZE {
+        return Err(VaultCryptError::InvalidChunkSize(plaintext.len()));
+    }
+    let cipher = XSalsa20Poly1305::new(Key::from_slice(keys.data_key()));
+    cipher
+        .encrypt(Nonce::from_slice(nonce), plaintext)
+        .map_err(|_| VaultCryptError::AuthenticationFailed)
+}
+
+/// Decrypts a small authenticated local blob produced by [`seal_blob`].
+pub fn open_blob(
+    keys: &DerivedKeyMaterial,
+    nonce: &[u8; NONCE_SIZE],
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, VaultCryptError> {
+    if ciphertext.len() <= CHUNK_MAC_SIZE
+        || ciphertext.len() > MAX_SEALED_BLOB_SIZE + CHUNK_MAC_SIZE
+    {
+        return Err(VaultCryptError::InvalidChunkSize(ciphertext.len()));
+    }
+    let cipher = XSalsa20Poly1305::new(Key::from_slice(keys.data_key()));
+    cipher
+        .decrypt(Nonce::from_slice(nonce), ciphertext)
+        .map_err(|_| VaultCryptError::AuthenticationFailed)
+}
+
 /// Streaming reader that encrypts an arbitrary plaintext `Read` source on the fly.
 ///
 /// Memory overhead is bounded to ~130 KiB regardless of input file size.
@@ -461,5 +496,22 @@ mod tests {
         let mut dec_body =
             DecryptingReader::new(Cursor::new(&bad_body), cipher, bad_body.len() as u64).unwrap();
         assert!(dec_body.read_to_end(&mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn seal_blob_and_open_blob_round_trip() {
+        let cipher =
+            VaultCipher::new("thumb-pw", Some("thumb-salt"), FilenameEncoding::Base32Hex).unwrap();
+        let nonce = [0x42u8; NONCE_SIZE];
+        let payload = vec![0x7Eu8; 100_000]; // larger than 64 KiB single chunk
+        let sealed = seal_blob(cipher.keys(), &nonce, &payload).expect("seal");
+        assert_eq!(sealed.len(), payload.len() + CHUNK_MAC_SIZE);
+        let opened = open_blob(cipher.keys(), &nonce, &sealed).expect("open");
+        assert_eq!(opened, payload);
+
+        let mut tampered = sealed.clone();
+        tampered[10] ^= 1;
+        assert!(open_blob(cipher.keys(), &nonce, &tampered).is_err());
+        assert!(seal_blob(cipher.keys(), &nonce, &[]).is_err());
     }
 }

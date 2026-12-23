@@ -1,4 +1,5 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   formatTime,
   playerCommand,
@@ -136,6 +137,17 @@ export default function PlayerOverlay(props: PlayerOverlayProps) {
 
   const displayPos = () => scrubValue() ?? props.state.position;
 
+  const winCall = (action: "min" | "max" | "close") => {
+    try {
+      const win = getCurrentWindow();
+      if (action === "min") void win.minimize().catch(() => undefined);
+      else if (action === "max") void win.toggleMaximize().catch(() => undefined);
+      else void win.close().catch(() => undefined);
+    } catch {
+      // Browser preview fallback
+    }
+  };
+
   return (
     <div
       class="player-stage"
@@ -149,22 +161,75 @@ export default function PlayerOverlay(props: PlayerOverlayProps) {
     >
       <header class={hudVisible() ? "player-hud-bar" : "player-hud-bar hud-hidden"}>
         <div class="player-title-wrap">
-          <button type="button" class="btn-secondary" onClick={props.onClose}>
+          <button type="button" class="btn-secondary btn-sm" onClick={props.onClose}>
             返回媒体库
           </button>
-          <span class="player-title">{props.title}</span>
+          <span class="player-title" data-tauri-drag-region>
+            {props.title}
+          </span>
           <Show when={props.antiCaptureEnabled}>
             <span class="badge">防截屏已开启</span>
           </Show>
         </div>
 
+        <div class="titlebar-drag-spacer" data-tauri-drag-region />
+
         <div class="toolbar-actions">
-          <button type="button" class="btn-secondary" onClick={props.onExternalPlay}>
+          <button type="button" class="btn-secondary btn-sm" onClick={props.onExternalPlay}>
             外部播放
           </button>
-          <button type="button" class="btn-secondary" onClick={props.onBossKey}>
+          <button type="button" class="btn-secondary btn-sm" onClick={props.onBossKey}>
             老板键 (F9)
           </button>
+          <div class="win-controls">
+            <button
+              type="button"
+              class="win-btn"
+              title="最小化"
+              aria-label="最小化"
+              onClick={() => winCall("min")}
+            >
+              <svg viewBox="0 0 12 12" aria-hidden="true">
+                <path d="M2 6h8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="win-btn"
+              title="最大化 / 还原"
+              aria-label="最大化或还原"
+              onClick={() => winCall("max")}
+            >
+              <svg viewBox="0 0 12 12" aria-hidden="true">
+                <rect
+                  x="2"
+                  y="2"
+                  width="8"
+                  height="8"
+                  rx="1"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.2"
+                />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="win-btn win-btn-close"
+              title="关闭窗口"
+              aria-label="关闭窗口"
+              onClick={() => winCall("close")}
+            >
+              <svg viewBox="0 0 12 12" aria-hidden="true">
+                <path
+                  d="M2.5 2.5l7 7M9.5 2.5l-7 7"
+                  stroke="currentColor"
+                  stroke-width="1.3"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </button>
+          </div>
         </div>
       </header>
 

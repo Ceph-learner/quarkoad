@@ -1,13 +1,25 @@
-import { createEffect, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import {
+  createEffect,
+  createResource,
+  createSignal,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   enqueueUploads,
+  formatBytes,
   getAppInfo,
   getAuthStatus,
   getPlayerStatus,
   launchExternalPlayer,
+  listUploadTasks,
   logout,
+  onBossModeChanged,
   onQuarkLoginSuccess,
+  onStartupReady,
+  onTransferUpdated,
   playerCommand,
   setAntiCapture,
   setBossMode,
@@ -26,6 +38,7 @@ import LoginDialog from "./components/LoginDialog";
 import MissingLibmpvDialog from "./components/MissingLibmpvDialog";
 import PlayerOverlay from "./components/PlayerOverlay";
 import RecoveryExportDialog from "./components/RecoveryExportDialog";
+import Titlebar from "./components/Titlebar";
 import TransfersView from "./components/TransfersView";
 import VaultSetupDialog from "./components/VaultSetupDialog";
 
@@ -59,16 +72,6 @@ const EMPTY_PLAYBACK: PlaybackState = {
   error: null,
 };
 
-const ROADMAP = [
-  { id: "M0", title: "工程脚手架与交叉编译", status: "已完成" },
-  { id: "M1", title: "rclone crypt 兼容加密引擎", status: "已完成" },
-  { id: "M2", title: "扫码登录与解密目录浏览", status: "已完成" },
-  { id: "M3", title: "零临时盘流式加密上传", status: "已完成" },
-  { id: "M4", title: "回环解密网关与密文缓存", status: "已完成" },
-  { id: "M5", title: "动态 LGPL libmpv 播放器", status: "已完成" },
-  { id: "M6", title: "恢复包导出与便携打包", status: "已完成" },
-];
-
 export default function App() {
   const [activeTab, setActiveTab] = createSignal<TabId>("library");
   const [theme, setTheme] = createSignal<ThemeMode>("dark");
@@ -82,6 +85,23 @@ export default function App() {
   const [verifyMode, setVerifyMode] = createSignal<VerifyMode>("sampleHeaderAndTail");
   const [isDragging, setIsDragging] = createSignal(false);
   const [transfersRefreshNonce, setTransfersRefreshNonce] = createSignal(0);
+  const [activeUploadCount, setActiveUploadCount] = createSignal(0);
+
+  const [playingEntry, setPlayingEntry] = createSignal<DecryptedEntry | null>(null);
+  const [playback, setPlayback] = createSignal<PlaybackState>(EMPTY_PLAYBACK);
+  const [missingEntry, setMissingEntry] = createSignal<DecryptedEntry | null>(null);
+  const [bossLocked, setBossLocked] = createSignal(false);
+  const [playerInfo, setPlayerInfo] = createSignal<PlayerRuntimeInfo | null>(null);
+  const [antiCapture, setAntiCaptureState] = createSignal(false);
+  const [antiCaptureSupported, setAntiCaptureSupported] = createSignal(false);
+  const [toast, setToast] = createSignal<{ text: string; isError: boolean } | null>(null);
+  let toastTimer: number | undefined;
+
+  const notify = (text: string, isError = false) => {
+    setToast({ text, isError });
+    if (toastTimer !== undefined) window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => setToast(null), isError ? 5000 : 3000);
+  };
 
   const activeUploadFid = () => {
     const list = crumbs();
@@ -110,15 +130,6 @@ export default function App() {
     });
   });
 
-  const [playingEntry, setPlayingEntry] = createSignal<DecryptedEntry | null>(null);
-  const [playback, setPlayback] = createSignal<PlaybackState>(EMPTY_PLAYBACK);
-  const [missingEntry, setMissingEntry] = createSignal<DecryptedEntry | null>(null);
-  const [bossLocked, setBossLocked] = createSignal(false);
-  const [playerInfo, setPlayerInfo] = createSignal<PlayerRuntimeInfo | null>(null);
-  const [antiCapture, setAntiCaptureState] = createSignal(false);
-  const [antiCaptureSupported, setAntiCaptureSupported] = createSignal(false);
-  const [globalError, setGlobalError] = createSignal("");
-
   const refreshAuth = async () => {
     try {
       const status = await getAuthStatus();
@@ -139,6 +150,18 @@ export default function App() {
     }
   };
 
+  const refreshUploadBadge = async () => {
+    try {
+      const list = await listUploadTasks();
+      setActiveUploadCount(
+        list.filter((t) => t.state === "running" || t.state === "queued" || t.state === "hashing")
+          .length,
+      );
+    } catch {
+      // Ignore in preview
+    }
+  };
+
   const triggerBossMode = async (active: boolean) => {
     setBossLocked(active);
     try {
@@ -151,17 +174,42 @@ export default function App() {
   onMount(() => {
     void refreshAuth();
     void refreshPlayerStatus();
+    void refreshUploadBadge();
+
     let disposed = false;
-    let unlisten: (() => void) | null = null;
+    let unlistenLogin: (() => void) | null = null;
+    let unlistenStartup: (() => void) | null = null;
+    let unlistenTransfer: (() => void) | null = null;
+    let unlistenBoss: (() => void) | null = null;
+
     void onQuarkLoginSuccess(() => {
       setShowLogin(false);
       void refreshAuth();
     }).then((fn) => {
-      if (disposed) {
-        fn?.();
-      } else {
-        unlisten = fn;
-      }
+      if (disposed) fn?.();
+      else unlistenLogin = fn;
+    });
+
+    void onStartupReady(() => {
+      void refreshAuth();
+      void refreshUploadBadge();
+    }).then((fn) => {
+      if (disposed) fn?.();
+      else unlistenStartup = fn;
+    });
+
+    void onTransferUpdated(() => {
+      void refreshUploadBadge();
+    }).then((fn) => {
+      if (disposed) fn?.();
+      else unlistenTransfer = fn;
+    });
+
+    void onBossModeChanged((active) => {
+      setBossLocked(active);
+    }).then((fn) => {
+      if (disposed) fn?.();
+      else unlistenBoss = fn;
     });
 
     const onGlobalKey = (e: KeyboardEvent) => {
@@ -174,7 +222,11 @@ export default function App() {
 
     onCleanup(() => {
       disposed = true;
-      unlisten?.();
+      unlistenLogin?.();
+      unlistenStartup?.();
+      unlistenTransfer?.();
+      unlistenBoss?.();
+      if (toastTimer !== undefined) window.clearTimeout(toastTimer);
       window.removeEventListener("keydown", onGlobalKey);
     });
   });
@@ -186,14 +238,14 @@ export default function App() {
   };
 
   const handleToggleAntiCapture = async () => {
-    setGlobalError("");
     try {
       const info = await setAntiCapture(!antiCapture());
       setPlayerInfo(info);
       setAntiCaptureState(info.antiCaptureEnabled);
       setAntiCaptureSupported(info.antiCaptureSupported);
+      notify(info.antiCaptureEnabled ? "已开启 Windows 防截屏" : "已关闭防截屏");
     } catch (err) {
-      setGlobalError(String(err));
+      notify(String(err), true);
     }
   };
 
@@ -201,19 +253,21 @@ export default function App() {
     if (paths.length === 0) return false;
     const currentAuth = auth();
     if (!currentAuth.loggedIn || !currentAuth.vaultUnlocked) {
-      setGlobalError("请先登录夸克网盘并解锁加密保险库后再上传");
+      notify("请先登录夸克网盘并解锁加密保险库后再上传", true);
       setActiveTab("transfers");
       return false;
     }
-    setGlobalError("");
     setActiveTab("transfers");
     try {
       const targetFid = activeUploadFid();
-      await enqueueUploads(paths, targetFid, verifyMode());
+      const targetName = activeUploadLabel();
+      const created = await enqueueUploads(paths, targetFid, verifyMode());
       setTransfersRefreshNonce((n) => n + 1);
+      void refreshUploadBadge();
+      notify(`已加入 ${created.length} 个加密上传任务至「${targetName}」`);
       return true;
     } catch (err) {
-      setGlobalError(String(err));
+      notify(String(err), true);
       return false;
     }
   };
@@ -235,11 +289,8 @@ export default function App() {
           }
         })
         .then((fn) => {
-          if (disposed) {
-            fn();
-          } else {
-            unlistenDrag = fn;
-          }
+          if (disposed) fn();
+          else unlistenDrag = fn;
         })
         .catch(() => undefined);
     } catch {
@@ -273,7 +324,6 @@ export default function App() {
   };
 
   const handlePlayEntry = async (entry: DecryptedEntry) => {
-    setGlobalError("");
     try {
       setPlayback({
         ...EMPTY_PLAYBACK,
@@ -291,23 +341,29 @@ export default function App() {
       if (msg.includes("MISSING_LIBMPV:")) {
         setMissingEntry(entry);
       } else {
-        setGlobalError(msg);
+        notify(msg, true);
       }
     }
   };
 
   const handleExternalPlay = async (entry: DecryptedEntry) => {
-    setGlobalError("");
     try {
       await launchExternalPlayer(entry.fid, entry.displayName, entry.ciphertextSize);
+      notify(`已唤起外部播放器播放「${entry.displayName}」`);
     } catch (err) {
-      setGlobalError(String(err));
+      notify(String(err), true);
     }
   };
 
   const handleClosePlayer = () => {
     setPlayingEntry(null);
     void playerCommand({ type: "stop" }).catch(() => undefined);
+  };
+
+  const quotaPct = () => {
+    const mem = auth().member;
+    if (!mem || mem.totalCapacity <= 0) return 0;
+    return Math.min(100, Math.round((mem.useCapacity / mem.totalCapacity) * 100));
   };
 
   return (
@@ -324,194 +380,292 @@ export default function App() {
         />
       }
     >
-      <div class="app-shell">
-        <header class="topbar">
-          <div class="brand">
-            <svg class="brand-mark" viewBox="0 0 256 256" aria-hidden="true">
-              <rect
-                x="12"
-                y="12"
-                width="232"
-                height="232"
-                rx="52"
-                fill="var(--color-bg-elevated)"
-                stroke="var(--color-border-strong)"
-                stroke-width="8"
-              />
-              <path
-                d="M128 48 L194 74 L194 130 C194 170 166 200 128 212 C90 200 62 170 62 130 L62 74 Z"
-                fill="none"
-                stroke="var(--color-accent)"
-                stroke-width="16"
-                stroke-linejoin="round"
-              />
-              <polygon points="108,96 164,128 108,160" fill="var(--color-accent)" />
-            </svg>
-            <span>Quarkoad</span>
-          </div>
+      <div class="desktop-frame">
+        <Titlebar
+          ipcConnected={probe()?.ipcConnected ?? false}
+          theme={theme()}
+          antiCaptureEnabled={antiCapture()}
+          antiCaptureSupported={antiCaptureSupported()}
+          onToggleAntiCapture={() => void handleToggleAntiCapture()}
+          onBossKey={() => void triggerBossMode(true)}
+          onToggleTheme={toggleTheme}
+        />
 
-          <nav class="segmented" aria-label="主导航">
-            <button
-              type="button"
-              class={activeTab() === "library" ? "active" : ""}
-              onClick={() => setActiveTab("library")}
-            >
-              媒体库
-            </button>
-            <button
-              type="button"
-              class={activeTab() === "transfers" ? "active" : ""}
-              onClick={() => setActiveTab("transfers")}
-            >
-              传输队列
-            </button>
-            <button
-              type="button"
-              class={activeTab() === "diagnostics" ? "active" : ""}
-              onClick={() => setActiveTab("diagnostics")}
-            >
-              缓存与诊断
-            </button>
-            <button
-              type="button"
-              class={activeTab() === "about" ? "active" : ""}
-              onClick={() => setActiveTab("about")}
-            >
-              设置与关于
-            </button>
-          </nav>
-
-          <div class="toolbar-actions">
-            <Show when={probe()?.ipcConnected && antiCaptureSupported()}>
+        <div class="desktop-body">
+          <aside class="sidebar" aria-label="主导航">
+            <div class="sidebar-group">
+              <span class="sidebar-section-label">工作区</span>
               <button
                 type="button"
-                class={antiCapture() ? "btn-secondary" : "btn-ghost"}
-                onClick={() => void handleToggleAntiCapture()}
+                class={activeTab() === "library" ? "nav-item nav-item-active" : "nav-item"}
+                onClick={() => setActiveTab("library")}
               >
-                {antiCapture() ? "防截屏：开" : "防截屏：关"}
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path
+                    d="M2 4.5A1.2 1.2 0 0 1 3.2 3.3H6l1.3 1.4h5.5A1.2 1.2 0 0 1 14 5.9v5.8a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 11.7V4.5Z"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.4"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                <span>媒体库</span>
               </button>
+
+              <button
+                type="button"
+                class={activeTab() === "transfers" ? "nav-item nav-item-active" : "nav-item"}
+                onClick={() => setActiveTab("transfers")}
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path
+                    d="M8 10.5V2.5M5 5.5L8 2.5L11 5.5M2.5 11.5v1.3A1.2 1.2 0 0 0 3.7 14h8.6a1.2 1.2 0 0 0 1.2-1.2v-1.3"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.4"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                <span>传输队列</span>
+                <Show when={activeUploadCount() > 0}>
+                  <span class="nav-count">{activeUploadCount()}</span>
+                </Show>
+              </button>
+
+              <button
+                type="button"
+                class={activeTab() === "diagnostics" ? "nav-item nav-item-active" : "nav-item"}
+                onClick={() => setActiveTab("diagnostics")}
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path
+                    d="M2 10.5h2.5L6.5 4l3 8 2-4.5H14"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.4"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                <span>缓存与诊断</span>
+              </button>
+
+              <button
+                type="button"
+                class={activeTab() === "about" ? "nav-item nav-item-active" : "nav-item"}
+                onClick={() => setActiveTab("about")}
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <circle cx="8" cy="8" r="2.1" fill="none" stroke="currentColor" stroke-width="1.4" />
+                  <path
+                    d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.7 3.7l1.2 1.2M11.1 11.1l1.2 1.2M12.3 3.7l-1.2 1.2M4.9 11.1l-1.2 1.2"
+                    stroke="currentColor"
+                    stroke-width="1.3"
+                    stroke-linecap="round"
+                  />
+                </svg>
+                <span>设置与关于</span>
+              </button>
+            </div>
+
+            <Show when={auth().loggedIn && auth().vaultUnlocked && auth().vaultProfile}>
+              <div class="sidebar-group">
+                <span class="sidebar-section-label">保险库</span>
+                <button
+                  type="button"
+                  class="nav-item nav-item-sub"
+                  onClick={() => {
+                    const p = auth().vaultProfile;
+                    if (p) {
+                      setCrumbs([{ fid: p.vaultRootFid, label: p.vaultRootName }]);
+                      setActiveTab("library");
+                    }
+                  }}
+                >
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <path
+                      d="M8 2L13 4V7.8C13 11 10.9 13.4 8 14.3C5.1 13.4 3 11 3 7.8V4L8 2Z"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.4"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                  <span class="truncate">{auth().vaultProfile!.vaultRootName}</span>
+                </button>
+                <Show when={crumbs().length > 1}>
+                  <span class="sidebar-active-path" title={activeUploadLabel()}>
+                    当前：{crumbs()[crumbs().length - 1].label}
+                  </span>
+                </Show>
+              </div>
             </Show>
-            <button
-              type="button"
-              class="btn-ghost"
-              onClick={() => void triggerBossMode(true)}
-            >
-              老板键
-            </button>
-            <button type="button" class="theme-toggle" onClick={toggleTheme}>
-              {theme() === "dark" ? "浅色主题" : "深色主题"}
-            </button>
+
+            <div class="sidebar-account">
+              <Show
+                when={auth().loggedIn}
+                fallback={
+                  <div class="account-compact">
+                    <span class="account-compact-title">尚未登录夸克</span>
+                    <button
+                      type="button"
+                      class="btn-primary btn-sm"
+                      disabled={!probe()?.ipcConnected}
+                      onClick={() => setShowLogin(true)}
+                    >
+                      扫码 / 网页登录
+                    </button>
+                  </div>
+                }
+              >
+                <div class="account-compact">
+                  <div class="account-compact-head">
+                    <span class="account-tier">
+                      {auth().member?.isSvip
+                        ? "SVIP"
+                        : auth().member?.isVip
+                          ? "VIP"
+                          : "夸克"}
+                    </span>
+                    <span class="account-nick truncate">
+                      {auth().account?.nickname ?? "已登录"}
+                    </span>
+                  </div>
+
+                  <Show when={auth().member && auth().member!.totalCapacity > 0}>
+                    <div class="quota-mini">
+                      <div class="quota-track quota-track-sm">
+                        <div class="quota-fill" style={{ width: `${quotaPct()}%` }} />
+                      </div>
+                      <span class="quota-mini-text mono-num">
+                        {formatBytes(auth().member!.useCapacity)} /{" "}
+                        {formatBytes(auth().member!.totalCapacity)}
+                      </span>
+                    </div>
+                  </Show>
+
+                  <div class="account-mini-btns">
+                    <button
+                      type="button"
+                      class="mini-link-btn"
+                      onClick={() => setShowVaultSetup(true)}
+                    >
+                      {auth().vaultUnlocked ? "保险库" : "解锁"}
+                    </button>
+                    <Show when={auth().vaultUnlocked}>
+                      <button
+                        type="button"
+                        class="mini-link-btn"
+                        onClick={() => setShowRecovery(true)}
+                      >
+                        恢复包
+                      </button>
+                    </Show>
+                    <button
+                      type="button"
+                      class="mini-link-btn"
+                      onClick={() => void handleLogout()}
+                    >
+                      退出
+                    </button>
+                  </div>
+                </div>
+              </Show>
+            </div>
+          </aside>
+
+          <main class="workspace-pane">
+            <Show when={activeTab() === "library"}>
+              <LibraryView
+                ipcConnected={probe()?.ipcConnected ?? false}
+                auth={auth()}
+                crumbs={crumbs()}
+                playingActive={Boolean(playingEntry())}
+                onCrumbsChange={setCrumbs}
+                onOpenLogin={() => setShowLogin(true)}
+                onOpenVaultSetup={() => setShowVaultSetup(true)}
+                onUploadToFolder={() => setActiveTab("transfers")}
+                onPlayEntry={(entry) => void handlePlayEntry(entry)}
+                onExternalPlayEntry={(entry) => void handleExternalPlay(entry)}
+                onNotify={notify}
+              />
+            </Show>
+
+            <Show when={activeTab() === "transfers"}>
+              <div class="pane-scroll">
+                <div class="pane-heading">
+                  <h2>传输队列</h2>
+                  <span>目标目录：{activeUploadLabel()}</span>
+                </div>
+                <TransfersView
+                  ipcConnected={probe()?.ipcConnected ?? false}
+                  auth={auth()}
+                  targetFid={activeUploadFid()}
+                  targetLabel={activeUploadLabel()}
+                  verifyMode={verifyMode()}
+                  onVerifyModeChange={setVerifyMode}
+                  isDragging={isDragging()}
+                  refreshNonce={transfersRefreshNonce()}
+                  onEnqueuePaths={handleEnqueuePaths}
+                />
+              </div>
+            </Show>
+
+            <Show when={activeTab() === "diagnostics"}>
+              <div class="pane-scroll">
+                <div class="pane-heading">
+                  <h2>缓存与诊断</h2>
+                  <span>回环 127.0.0.1 解密流与密文 LRU 缓存</span>
+                </div>
+                <DiagnosticsView ipcConnected={probe()?.ipcConnected ?? false} />
+              </div>
+            </Show>
+
+            <Show when={activeTab() === "about"}>
+              <div class="pane-scroll">
+                <div class="pane-heading">
+                  <h2>设置与关于</h2>
+                  <span>Quarkoad v{probe()?.info.version ?? "0.2.0"}</span>
+                </div>
+                <AboutSettingsView
+                  ipcConnected={probe()?.ipcConnected ?? false}
+                  appInfo={probe()?.info}
+                  playerInfo={playerInfo()}
+                  vaultUnlocked={auth().vaultUnlocked}
+                  antiCaptureEnabled={antiCapture()}
+                  antiCaptureSupported={antiCaptureSupported()}
+                  onToggleAntiCapture={() => void handleToggleAntiCapture()}
+                  onOpenLibmpvDialog={() => setShowLibmpvSettings(true)}
+                  onOpenRecoveryExport={() => setShowRecovery(true)}
+                  onPlayerInfoUpdated={(info) => {
+                    setPlayerInfo(info);
+                    void refetchAppInfo();
+                  }}
+                />
+              </div>
+            </Show>
+          </main>
+        </div>
+
+        <Show when={isDragging()}>
+          <div class="drop-overlay">
+            <div class="drop-overlay-pill">
+              松开鼠标，加密上传至「{activeUploadLabel()}」
+            </div>
           </div>
-        </header>
+        </Show>
 
-        <main class="content">
-          <Show when={isDragging() && activeTab() !== "transfers"}>
-            <div class="disclaimer" role="status">
-              松开鼠标即可上传到当前目录：「{activeUploadLabel()}」（自动跳转到传输队列）
+        <Show when={toast()}>
+          {(t) => (
+            <div
+              class={t().isError ? "toast toast-error" : "toast"}
+              role={t().isError ? "alert" : "status"}
+            >
+              {t().text}
             </div>
-          </Show>
-
-          <Show when={globalError()}>
-            <div class="banner-error" role="alert">
-              {globalError()}
-            </div>
-          </Show>
-
-          <Show when={activeTab() === "library"}>
-            <section class="hero">
-              <span class="badge">v0.1.2</span>
-              <h1>个人隐私影音加密备份</h1>
-              <p>
-                本地流式加密（rclone crypt 兼容），回环解密播放与密文 LRU 缓存。点击加密视频即可通过动态加载的 LGPL libmpv-2.dll 硬解播放，或一键唤起外部播放器。
-              </p>
-            </section>
-
-            <LibraryView
-              ipcConnected={probe()?.ipcConnected ?? false}
-              auth={auth()}
-              crumbs={crumbs()}
-              onCrumbsChange={setCrumbs}
-              onOpenLogin={() => setShowLogin(true)}
-              onOpenVaultSetup={() => setShowVaultSetup(true)}
-              onOpenRecoveryExport={() => setShowRecovery(true)}
-              onLogout={() => void handleLogout()}
-              onUploadToFolder={() => {
-                setActiveTab("transfers");
-              }}
-              onPlayEntry={(entry) => void handlePlayEntry(entry)}
-              onExternalPlayEntry={(entry) => void handleExternalPlay(entry)}
-            />
-
-            <section class="card-grid" aria-label="里程碑进度">
-              <For each={ROADMAP}>
-                {(item) => (
-                  <article class="card">
-                    <span class="card-label">{item.id}</span>
-                    <span class="card-value">{item.title}</span>
-                    <span class="badge">{item.status}</span>
-                  </article>
-                )}
-              </For>
-            </section>
-          </Show>
-
-          <Show when={activeTab() === "transfers"}>
-            <section class="hero">
-              <span class="badge">流式加密传输</span>
-              <h1>流式加密传输队列</h1>
-              <p>
-                支持拖拽上传、持久化初始 Nonce、分片 ETag 断点续传与指数退避重试。上传完成后绝不自动删除本地源文件。
-              </p>
-            </section>
-
-            <TransfersView
-              ipcConnected={probe()?.ipcConnected ?? false}
-              auth={auth()}
-              targetFid={activeUploadFid()}
-              targetLabel={activeUploadLabel()}
-              verifyMode={verifyMode()}
-              onVerifyModeChange={setVerifyMode}
-              isDragging={isDragging()}
-              refreshNonce={transfersRefreshNonce()}
-              onEnqueuePaths={handleEnqueuePaths}
-            />
-          </Show>
-
-          <Show when={activeTab() === "diagnostics"}>
-            <section class="hero">
-              <span class="badge">回环解密网关</span>
-              <h1>缓存与流式解密诊断</h1>
-              <p>
-                仅监听 127.0.0.1 随机端口与一次性 256-bit 令牌；双层缓存严格只存放密文块，杜绝明文视频落盘。
-              </p>
-            </section>
-
-            <DiagnosticsView ipcConnected={probe()?.ipcConnected ?? false} />
-          </Show>
-
-          <Show when={activeTab() === "about"}>
-            <section class="hero">
-              <span class="badge">MIT OR Apache-2.0</span>
-              <h1>设置与关于 Quarkoad</h1>
-            </section>
-
-            <AboutSettingsView
-              ipcConnected={probe()?.ipcConnected ?? false}
-              appInfo={probe()?.info}
-              playerInfo={playerInfo()}
-              vaultUnlocked={auth().vaultUnlocked}
-              antiCaptureEnabled={antiCapture()}
-              antiCaptureSupported={antiCaptureSupported()}
-              onToggleAntiCapture={() => void handleToggleAntiCapture()}
-              onOpenLibmpvDialog={() => setShowLibmpvSettings(true)}
-              onOpenRecoveryExport={() => setShowRecovery(true)}
-              onPlayerInfoUpdated={(info) => {
-                setPlayerInfo(info);
-                void refetchAppInfo();
-              }}
-            />
-          </Show>
-        </main>
+          )}
+        </Show>
 
         <LoginDialog
           open={showLogin()}
@@ -555,16 +709,6 @@ export default function App() {
             if (target) void handleExternalPlay(target);
           }}
         />
-
-        <footer class="footer-capsule">
-          <div class="glass-capsule">
-            <span>Quarkoad v0.1.2</span>
-            <span>•</span>
-            <span>零明文落盘设计</span>
-            <span>•</span>
-            <span>MIT OR Apache-2.0</span>
-          </div>
-        </footer>
       </div>
 
       <Show when={bossLocked()}>

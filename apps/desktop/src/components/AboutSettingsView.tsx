@@ -1,5 +1,7 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, onMount, Show } from "solid-js";
 import {
+  getWindowSettings,
+  setCloseToTray,
   setExternalPlayerPath,
   type AppInfo,
   type PlayerRuntimeInfo,
@@ -20,12 +22,32 @@ interface AboutSettingsViewProps {
 
 export default function AboutSettingsView(props: AboutSettingsViewProps) {
   const [extPath, setExtPath] = createSignal("");
+  const [closeToTray, setCloseToTrayState] = createSignal(true);
   const [statusMsg, setStatusMsg] = createSignal("");
   const [error, setError] = createSignal("");
 
   createEffect(() => {
     setExtPath(props.playerInfo?.externalPlayerPath ?? "");
   });
+
+  onMount(() => {
+    if (!props.ipcConnected) return;
+    void getWindowSettings()
+      .then((s) => setCloseToTrayState(s.closeToTray))
+      .catch(() => undefined);
+  });
+
+  const handleToggleCloseToTray = async (next: boolean) => {
+    setStatusMsg("");
+    setError("");
+    try {
+      const saved = await setCloseToTray(next);
+      setCloseToTrayState(saved);
+      setStatusMsg(saved ? "关闭窗口时将自动最小化到系统托盘" : "关闭窗口时将直接退出软件");
+    } catch (err) {
+      setError(String(err));
+    }
+  };
 
   const handleSaveExternal = async (e: Event) => {
     e.preventDefault();
@@ -57,6 +79,33 @@ export default function AboutSettingsView(props: AboutSettingsViewProps) {
           {statusMsg()}
         </div>
       </Show>
+
+      <section class="card">
+        <span class="card-label">窗口与系统托盘</span>
+        <div class="toolbar-actions">
+          <div class="segmented" role="group" aria-label="关闭按钮行为">
+            <button
+              type="button"
+              class={closeToTray() ? "active" : ""}
+              disabled={!props.ipcConnected}
+              onClick={() => void handleToggleCloseToTray(true)}
+            >
+              最小化到系统托盘（推荐）
+            </button>
+            <button
+              type="button"
+              class={!closeToTray() ? "active" : ""}
+              disabled={!props.ipcConnected}
+              onClick={() => void handleToggleCloseToTray(false)}
+            >
+              直接退出软件
+            </button>
+          </div>
+        </div>
+        <p class="dialog-hint">
+          收入托盘后可左键单击或双击右下角图标恢复窗口；右键托盘菜单支持老板键隐藏或彻底退出。
+        </p>
+      </section>
 
       <section class="card">
         <span class="card-label">播放内核与隐私设置</span>
@@ -153,7 +202,7 @@ export default function AboutSettingsView(props: AboutSettingsViewProps) {
       <section class="card">
         <span class="card-label">运行时诊断</span>
         <div class="diag-row">
-          <span>版本：{props.appInfo?.version ?? "0.1.2"}</span>
+          <span>版本：{props.appInfo?.version ?? "0.2.0"}</span>
           <span>
             平台：{props.appInfo?.os ?? "-"} / {props.appInfo?.arch ?? "-"}
           </span>

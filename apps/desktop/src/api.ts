@@ -61,11 +61,12 @@ export interface DecryptedEntry {
   ciphertextSize: number;
   plaintextSize: number;
   updatedAt: number;
+  nameIssue?: string | null;
 }
 
 const FALLBACK_INFO: AppInfo = {
   name: "Quarkoad",
-  version: "0.1.2",
+  version: "0.2.0",
   os: "browser-preview",
   arch: "unknown",
   cryptChunkBytes: 65536,
@@ -403,6 +404,101 @@ export function saveRecoveryBundleFiles(
     remoteName: remoteName ?? null,
     upstreamRemote: upstreamRemote ?? null,
   });
+}
+
+export interface WindowSettingsPayload {
+  closeToTray: boolean;
+}
+
+export function getWindowSettings(): Promise<WindowSettingsPayload> {
+  return invoke<WindowSettingsPayload>("get_window_settings");
+}
+
+export function setCloseToTray(enabled: boolean): Promise<boolean> {
+  return invoke<boolean>("set_close_to_tray", { enabled });
+}
+
+export interface PlaybackProgress {
+  fid: string;
+  positionSecs: number;
+  durationSecs: number;
+  updatedAt: number;
+}
+
+export function getPlaybackProgress(fid: string): Promise<PlaybackProgress | null> {
+  return invoke<PlaybackProgress | null>("get_playback_progress", { fid });
+}
+
+export function saveVaultThumbnail(
+  fid: string,
+  mime: string,
+  dataBase64: string,
+): Promise<void> {
+  return invoke<void>("save_vault_thumbnail", { fid, mime, dataBase64 });
+}
+
+export function getVaultThumbnails(fids: string[]): Promise<Record<string, string>> {
+  return invoke<Record<string, string>>("get_vault_thumbnails", { fids });
+}
+
+export async function onStartupReady(handler: () => void): Promise<UnlistenFn | null> {
+  try {
+    return await listen("startup-ready", handler);
+  } catch {
+    return null;
+  }
+}
+
+export async function onThumbnailUpdated(
+  handler: (payload: { fid: string; dataUrl: string }) => void,
+): Promise<UnlistenFn | null> {
+  try {
+    return await listen<{ fid: string; dataUrl: string }>("thumbnail-updated", (event) =>
+      handler(event.payload),
+    );
+  } catch {
+    return null;
+  }
+}
+
+export async function onBossModeChanged(
+  handler: (active: boolean) => void,
+): Promise<UnlistenFn | null> {
+  try {
+    return await listen<boolean>("boss-mode-changed", (event) =>
+      handler(Boolean(event.payload)),
+    );
+  } catch {
+    return null;
+  }
+}
+
+const VIDEO_EXTS = new Set(["mp4", "m4v", "mkv", "webm", "mov", "avi", "flv", "ts", "m2ts", "wmv"]);
+
+export function getFileExt(name: string): string {
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0 || dot === name.length - 1) return "";
+  return name.slice(dot + 1).toLowerCase();
+}
+
+export function isVideoEntry(entry: DecryptedEntry): boolean {
+  if (entry.isDir) return false;
+  if (!entry.encryptedValid) return true;
+  const ext = getFileExt(entry.displayName);
+  return ext === "" || VIDEO_EXTS.has(ext);
+}
+
+export function formatDateTime(ts: number): string {
+  if (!Number.isFinite(ts) || ts <= 0) return "-";
+  const ms = ts > 1e12 ? ts : ts * 1000;
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return "-";
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${y}-${m}-${day} ${hh}:${mm}`;
 }
 
 export function formatTime(seconds: number): string {

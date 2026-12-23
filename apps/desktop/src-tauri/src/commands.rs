@@ -17,15 +17,19 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use transfer_manager::{TransferTaskView, VerifyMode};
 use url::Url;
-use vault_crypt::{clamp_segment_for_cloud, VaultCipher, CLOUD_MAX_ENCODED_CHARS};
+use vault_crypt::{
+    clamp_segment_for_cloud, generate_random_nonce, open_blob, seal_blob, VaultCipher,
+    CLOUD_MAX_ENCODED_CHARS, NONCE_SIZE,
+};
 use vault_store::{
-    PlaybackProgress, VaultProfile, KEY_QUARK_COOKIE, KEY_VAULT_PASSWORD, KEY_VAULT_SALT,
+    EncryptedThumbnailRecord, PlaybackProgress, VaultProfile, KEY_QUARK_COOKIE, KEY_VAULT_PASSWORD,
+    KEY_VAULT_SALT,
 };
 
 use crate::state::{
     now_epoch_secs, parse_encoding, AppState, UnlockedVault, SETTING_ANTI_CAPTURE,
-    SETTING_EXTERNAL_PLAYER_PATH, SETTING_L1_MAX_MB, SETTING_L2_CLEAR_ON_EXIT, SETTING_L2_MAX_MB,
-    SETTING_LIBMPV_PATH,
+    SETTING_CLOSE_TO_TRAY, SETTING_EXTERNAL_PLAYER_PATH, SETTING_L1_MAX_MB,
+    SETTING_L2_CLEAR_ON_EXIT, SETTING_L2_MAX_MB, SETTING_LIBMPV_PATH,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -97,6 +101,7 @@ pub fn get_app_info(state: State<'_, AppState>) -> AppInfo {
 
 #[tauri::command]
 pub async fn get_auth_status(state: State<'_, AppState>) -> Result<AuthStatusPayload, String> {
+    state.wait_startup_ready().await;
     let logged_in = state.client.is_logged_in();
     let (account, member, valid_login) = if logged_in {
         match state.client.fetch_account_info().await {
@@ -268,6 +273,9 @@ pub async fn open_webview_login(app: AppHandle) -> Result<(), String> {
 pub fn logout(state: State<'_, AppState>) -> Result<(), String> {
     state.client.clear_cookies();
     state.proxy.set_cipher(None);
+    if let Ok(mut set) = state.thumb_attempted.lock() {
+        set.clear();
+    }
     state
         .credentials
         .delete_secret(KEY_QUARK_COOKIE)
@@ -288,6 +296,7 @@ pub async fn setup_or_unlock_vault(
     encoding: String,
     vault_root_name: Option<String>,
 ) -> Result<VaultProfile, String> {
+    state.wait_startup_ready().await;
     let clean_salt = salt.and_then(|s| {
         let trimmed = s.trim();
         if trimmed.is_empty() {
@@ -369,6 +378,7 @@ pub async fn list_vault_dir(
     state: State<'_, AppState>,
     pdir_fid: String,
 ) -> Result<Vec<DecryptedEntry>, String> {
+    state.wait_startup_ready().await;
     if !state.client.is_logged_in() {
         return Err("尚未登录夸克网盘".to_owned());
     }
@@ -388,6 +398,7 @@ pub async fn create_vault_folder(
     pdir_fid: String,
     plain_name: String,
 ) -> Result<String, String> {
+    state.wait_startup_ready().await;
     if !state.client.is_logged_in() {
         return Err("尚未登录夸克网盘".to_owned());
     }
@@ -417,6 +428,7 @@ pub async fn rename_vault_entry(
     fid: String,
     new_plain_name: String,
 ) -> Result<String, String> {
+    state.wait_startup_ready().await;
     if !state.client.is_logged_in() {
         return Err("尚未登录夸克网盘".to_owned());
     }
@@ -442,7 +454,10 @@ pub async fn rename_vault_entry(
 }
 
 #[tauri::command]
-pub fn list_upload_tasks(state: State<'_, AppState>) -> Result<Vec<TransferTaskView>, String> {
+pub async fn list_upload_tasks(
+    state: State<'_, AppState>,
+) -> Result<Vec<TransferTaskView>, String> {
+    state.wait_startup_ready().await;
     state
         .transfers
         .list_tasks()
@@ -555,6 +570,7 @@ pub async fn enqueue_uploads(
     remote_parent_fid: String,
     verify_mode: Option<VerifyMode>,
 ) -> Result<Vec<TransferTaskView>, String> {
+    state.wait_startup_ready().await;
     if !state.client.is_logged_in() {
         return Err("尚未登录夸克网盘".to_owned());
     }
@@ -1058,6 +1074,8 @@ pub fn start_playback(
     };
 
     let db_for_cb = state.db.clone();
+    let app_for_thumb = app.clone();
+    let cipher_for_thumb = state.active_vault().map(|v| v.cipher);
     let last_saved = Arc::new(Mutex::new(Instant::now()));
     state
         .player
@@ -1084,6 +1102,73 @@ pub fn start_playback(
                                 duration_secs: snapshot.duration,
                                 updated_at: now_epoch_secs(),
                             });
+                        }
+                    }
+
+                    // Capture a compact encrypted thumbnail once playback passes 1s.
+                    if snapshot.position >= 1.0 && !snapshot.paused {
+                        let st_handle = app_for_thumb.state::<AppState>();
+                        let should_capture = st_handle
+                            .thumb_attempted
+                            .lock()
+                            .map(|mut set| set.insert(active_fid.clone()))
+                            .unwrap_or(false);
+                        if should_capture {
+                            if let Some(cipher) = cipher_for_thumb.clone() {
+                                let fid_cap = active_fid.clone();
+                                let app_cap = app_for_thumb.clone();
+                                tauri::async_runtime::spawn_blocking(move || {
+                                    let st = app_cap.state::<AppState>();
+                                    let already = st
+                                        .db
+                                        .lock()
+                                        .ok()
+                                        .and_then(|db| db.has_thumbnail(&fid_cap).ok())
+                                        .unwrap_or(true);
+                                    if already {
+                                        return;
+                                    }
+                                    let Some(png_bytes) =
+                                        st.player.controller.capture_thumbnail_png(320)
+                                    else {
+                                        return;
+                                    };
+                                    if png_bytes.len() > 192 * 1024 {
+                                        return;
+                                    }
+                                    let Ok(nonce) = generate_random_nonce() else {
+                                        return;
+                                    };
+                                    let Ok(enc_blob) = seal_blob(cipher.keys(), &nonce, &png_bytes)
+                                    else {
+                                        return;
+                                    };
+                                    let rec = EncryptedThumbnailRecord {
+                                        fid: fid_cap.clone(),
+                                        nonce_hex: data_encoding::HEXLOWER.encode(&nonce),
+                                        mime: "image/png".to_owned(),
+                                        enc_blob,
+                                        updated_at: now_epoch_secs(),
+                                    };
+                                    let saved = st.db.lock().ok().is_some_and(|db| {
+                                        db.save_encrypted_thumbnail(&rec).is_ok()
+                                    });
+                                    if saved {
+                                        let data_url = format!(
+                                            "data:image/png;base64,{}",
+                                            data_encoding::BASE64.encode(&png_bytes)
+                                        );
+                                        let _ = app_cap.emit_to(
+                                            "main",
+                                            "thumbnail-updated",
+                                            serde_json::json!({
+                                                "fid": fid_cap,
+                                                "dataUrl": data_url,
+                                            }),
+                                        );
+                                    }
+                                });
+                            }
                         }
                     }
                 }
@@ -1239,6 +1324,108 @@ pub fn get_playback_progress(
         .map_err(|_| "数据库锁异常".to_owned())?
         .get_playback_progress(&fid)
         .map_err(|e| format!("读取续播进度失败：{e}"))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowSettingsPayload {
+    pub close_to_tray: bool,
+}
+
+#[tauri::command]
+pub fn get_window_settings(state: State<'_, AppState>) -> WindowSettingsPayload {
+    WindowSettingsPayload {
+        close_to_tray: state.close_to_tray.load(Ordering::Relaxed),
+    }
+}
+
+#[tauri::command]
+pub fn set_close_to_tray(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
+    state.close_to_tray.store(enabled, Ordering::Relaxed);
+    state
+        .db
+        .lock()
+        .map_err(|_| "数据库锁异常".to_owned())?
+        .set_setting(
+            SETTING_CLOSE_TO_TRAY,
+            if enabled { "true" } else { "false" },
+        )
+        .map_err(|e| format!("保存托盘设置失败：{e}"))?;
+    Ok(enabled)
+}
+
+#[tauri::command]
+pub async fn save_vault_thumbnail(
+    state: State<'_, AppState>,
+    fid: String,
+    mime: String,
+    data_base64: String,
+) -> Result<(), String> {
+    state.wait_startup_ready().await;
+    if !matches!(mime.as_str(), "image/webp" | "image/png" | "image/jpeg") {
+        return Err("不支持的缩略图格式".to_owned());
+    }
+    let vault = state
+        .active_vault()
+        .ok_or_else(|| "尚未解锁加密保险库".to_owned())?;
+    let raw = data_encoding::BASE64
+        .decode(data_base64.trim().as_bytes())
+        .map_err(|_| "缩略图 Base64 无效".to_owned())?;
+    if raw.is_empty() || raw.len() > 192 * 1024 {
+        return Err("缩略图大小超出限制".to_owned());
+    }
+    let nonce = generate_random_nonce().map_err(|e| format!("生成缩略图 nonce 失败：{e}"))?;
+    let enc_blob =
+        seal_blob(vault.cipher.keys(), &nonce, &raw).map_err(|e| format!("加密缩略图失败：{e}"))?;
+    let rec = EncryptedThumbnailRecord {
+        fid,
+        nonce_hex: data_encoding::HEXLOWER.encode(&nonce),
+        mime,
+        enc_blob,
+        updated_at: now_epoch_secs(),
+    };
+    state
+        .db
+        .lock()
+        .map_err(|_| "数据库锁异常".to_owned())?
+        .save_encrypted_thumbnail(&rec)
+        .map_err(|e| format!("保存加密缩略图失败：{e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_vault_thumbnails(
+    state: State<'_, AppState>,
+    fids: Vec<String>,
+) -> Result<HashMap<String, String>, String> {
+    state.wait_startup_ready().await;
+    let Some(vault) = state.active_vault() else {
+        return Ok(HashMap::new());
+    };
+    let recs = state
+        .db
+        .lock()
+        .map_err(|_| "数据库锁异常".to_owned())?
+        .get_encrypted_thumbnails(&fids)
+        .map_err(|e| format!("读取缩略图失败：{e}"))?;
+    let mut out = HashMap::new();
+    for rec in recs {
+        let Ok(nonce_vec) = data_encoding::HEXLOWER.decode(rec.nonce_hex.as_bytes()) else {
+            continue;
+        };
+        let Ok(nonce): Result<[u8; NONCE_SIZE], _> = nonce_vec.try_into() else {
+            continue;
+        };
+        if let Ok(plain) = open_blob(vault.cipher.keys(), &nonce, &rec.enc_blob) {
+            let url = format!(
+                "data:{};base64,{}",
+                rec.mime,
+                data_encoding::BASE64.encode(&plain)
+            );
+            out.insert(rec.fid, url);
+        }
+    }
+    Ok(out)
 }
 
 fn build_recovery_bundle(

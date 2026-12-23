@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -8,6 +9,7 @@ use player_engine::{
 };
 use quark_client::QuarkClient;
 use stream_proxy::{StreamProxyConfig, StreamProxyHandle};
+use tokio::sync::Notify;
 use transfer_manager::TransferManager;
 use vault_crypt::{FilenameEncoding, VaultCipher};
 use vault_store::{
@@ -21,6 +23,7 @@ pub const SETTING_L2_CLEAR_ON_EXIT: &str = "cache.l2_clear_on_exit";
 pub const SETTING_LIBMPV_PATH: &str = "player.libmpv_path";
 pub const SETTING_EXTERNAL_PLAYER_PATH: &str = "player.external_path";
 pub const SETTING_ANTI_CAPTURE: &str = "player.anti_capture";
+pub const SETTING_CLOSE_TO_TRAY: &str = "window.close_to_tray";
 
 /// Active unlocked encryption context kept in memory only.
 #[derive(Clone)]
@@ -182,10 +185,16 @@ pub struct AppState {
     pub proxy: StreamProxyHandle,
     pub player: Arc<PlayerManager>,
     pub vault: RwLock<Option<UnlockedVault>>,
+    pub close_to_tray: AtomicBool,
+    pub quitting: AtomicBool,
+    pub thumb_attempted: Mutex<HashSet<String>>,
+    startup_done: AtomicBool,
+    startup_notify: Notify,
 }
 
 impl AppState {
-    /// Initializes SQLite WAL store, credential store, Quark client, stream proxy, and player.
+    /// Initializes SQLite WAL store, loopback proxy (lazy L2 scan), and player quickly without
+    /// blocking the main GUI thread on DPAPI Credential Manager reads or `scrypt` key derivation.
     pub fn initialize(db: VaultDatabase, app_data_dir: Option<PathBuf>) -> Self {
         let credentials = default_credential_store();
         let client = QuarkClient::new().expect("failed to construct QuarkClient with rustls");
@@ -198,14 +207,6 @@ impl AppState {
             }
         }));
 
-        if let Ok(Some(saved_cookie)) = credentials.get_secret(KEY_QUARK_COOKIE) {
-            if !saved_cookie.is_empty() {
-                client.set_cookie_header(&saved_cookie);
-            }
-        }
-
-        // Auto-unlock vault if non-secret metadata and password are both present.
-        let initial_vault = load_initial_vault(&db, credentials.as_ref());
         let l1_max_mb = db
             .get_setting(SETTING_L1_MAX_MB)
             .ok()
@@ -224,6 +225,12 @@ impl AppState {
             .flatten()
             .map(|s| s == "true" || s == "1")
             .unwrap_or(false);
+        let close_to_tray = db
+            .get_setting(SETTING_CLOSE_TO_TRAY)
+            .ok()
+            .flatten()
+            .map(|s| s != "false" && s != "0")
+            .unwrap_or(true);
 
         let proxy_cfg = StreamProxyConfig {
             l1_cache_bytes: (l1_max_mb as usize).saturating_mul(1024 * 1024),
@@ -232,20 +239,19 @@ impl AppState {
                 .as_ref()
                 .map(|d| d.join("cache").join("l2_cipher")),
             l2_clear_on_exit,
+            async_l2_scan: true,
             ..Default::default()
         };
-        let initial_cipher = initial_vault.as_ref().map(|v| v.cipher.clone());
         let proxy = tauri::async_runtime::block_on(StreamProxyHandle::start(
             proxy_cfg,
             client.clone(),
-            initial_cipher,
+            None,
         ))
         .expect("failed to start loopback stream-proxy");
 
         let player = Arc::new(PlayerManager::from_db(&db, app_data_dir));
         let db = Arc::new(Mutex::new(db));
         let transfers = TransferManager::new(client.clone(), db.clone());
-        let _ = transfers.recover_interrupted_tasks();
 
         Self {
             client,
@@ -254,32 +260,71 @@ impl AppState {
             transfers,
             proxy,
             player,
-            vault: RwLock::new(initial_vault),
+            vault: RwLock::new(None),
+            close_to_tray: AtomicBool::new(close_to_tray),
+            quitting: AtomicBool::new(false),
+            thumb_attempted: Mutex::new(HashSet::new()),
+            startup_done: AtomicBool::new(false),
+            startup_notify: Notify::new(),
+        }
+    }
+
+    /// Runs potentially slow startup work (DPAPI keyring reads, `scrypt` unlock, queue recovery)
+    /// off the main GUI thread so the frameless window appears immediately.
+    pub fn hydrate_background(&self) {
+        if let Ok(Some(saved_cookie)) = self.credentials.get_secret(KEY_QUARK_COOKIE) {
+            if !saved_cookie.is_empty() {
+                self.client.set_cookie_header(&saved_cookie);
+            }
+        }
+
+        let profile = self
+            .db
+            .lock()
+            .ok()
+            .and_then(|db| db.get_vault_profile().ok().flatten());
+        if let Some(profile) = profile {
+            if let Ok(Some(password)) = self.credentials.get_secret(KEY_VAULT_PASSWORD) {
+                if !password.is_empty() {
+                    let salt = self
+                        .credentials
+                        .get_secret(KEY_VAULT_SALT)
+                        .ok()
+                        .flatten()
+                        .filter(|s| !s.is_empty());
+                    let encoding = parse_encoding(&profile.filename_encoding);
+                    if let Ok(cipher) = VaultCipher::new(&password, salt.as_deref(), encoding) {
+                        self.proxy.set_cipher(Some(cipher.clone()));
+                        if let Ok(mut guard) = self.vault.write() {
+                            *guard = Some(UnlockedVault { cipher, profile });
+                        }
+                    }
+                }
+            }
+        }
+
+        let _ = self.transfers.recover_interrupted_tasks();
+        self.startup_done.store(true, Ordering::Release);
+        self.startup_notify.notify_waiters();
+    }
+
+    /// Waits until background startup hydration has finished.
+    pub async fn wait_startup_ready(&self) {
+        loop {
+            if self.startup_done.load(Ordering::Acquire) {
+                return;
+            }
+            let notified = self.startup_notify.notified();
+            if self.startup_done.load(Ordering::Acquire) {
+                return;
+            }
+            notified.await;
         }
     }
 
     pub fn active_vault(&self) -> Option<UnlockedVault> {
         self.vault.read().ok().and_then(|g| g.clone())
     }
-}
-
-fn load_initial_vault(
-    db: &VaultDatabase,
-    credentials: &dyn CredentialStore,
-) -> Option<UnlockedVault> {
-    let profile = db.get_vault_profile().ok().flatten()?;
-    let password = credentials.get_secret(KEY_VAULT_PASSWORD).ok().flatten()?;
-    if password.is_empty() {
-        return None;
-    }
-    let salt = credentials
-        .get_secret(KEY_VAULT_SALT)
-        .ok()
-        .flatten()
-        .filter(|s| !s.is_empty());
-    let encoding = parse_encoding(&profile.filename_encoding);
-    let cipher = VaultCipher::new(&password, salt.as_deref(), encoding).ok()?;
-    Some(UnlockedVault { cipher, profile })
 }
 
 pub fn parse_encoding(raw: &str) -> FilenameEncoding {

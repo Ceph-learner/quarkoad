@@ -6,10 +6,32 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tauri::{Manager, WindowEvent};
+use player_engine::PlayerControlCommand;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use vault_store::VaultDatabase;
 
 use crate::state::AppState;
+
+fn restore_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    let state = app.state::<AppState>();
+    let playing = state
+        .player
+        .active_fid
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .is_some();
+    if playing && !state.player.boss_active.load(Ordering::Relaxed) {
+        state.player.show_host_window();
+    }
+}
 
 fn install_crash_logger(app_data_dir: Option<PathBuf>) {
     let log_path = app_data_dir.map(|d| d.join("crash.log"));
@@ -39,6 +61,63 @@ fn install_crash_logger(app_data_dir: Option<PathBuf>) {
     }));
 }
 
+fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let show_item = MenuItem::with_id(app, "tray-show", "显示 Quarkoad", true, None::<&str>)?;
+    let boss_item =
+        MenuItem::with_id(app, "tray-boss", "老板键（隐藏并静音）", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "tray-quit", "退出 Quarkoad", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show_item, &boss_item, &quit_item])?;
+
+    let mut builder = TrayIconBuilder::with_id("main-tray")
+        .menu(&menu)
+        .tooltip("Quarkoad")
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "tray-show" => restore_main_window(app),
+            "tray-boss" => {
+                let state = app.state::<AppState>();
+                state.player.boss_active.store(true, Ordering::Relaxed);
+                let _ = state
+                    .player
+                    .controller
+                    .execute(PlayerControlCommand::SetPaused { paused: true });
+                let _ = state
+                    .player
+                    .controller
+                    .execute(PlayerControlCommand::SetMuted { muted: true });
+                state.player.hide_host_window();
+                let _ = app.emit_to("main", "boss-mode-changed", true);
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.hide();
+                }
+            }
+            "tray-quit" => {
+                let state = app.state::<AppState>();
+                state.quitting.store(true, Ordering::Relaxed);
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }
+            | TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } => restore_main_window(tray.app_handle()),
+            _ => {}
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    let _ = builder.build(app)?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -55,11 +134,38 @@ pub fn run() {
                 let _ = commands::apply_main_anti_capture(app.handle(), true);
             }
             app.manage(state);
+
+            if let Err(err) = setup_tray(app.handle()) {
+                tracing::warn!(error = %err, "failed to initialize system tray icon");
+            }
+
+            // Hydrate credentials, vault cipher (`scrypt`), and interrupted upload tasks off the UI thread.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let st = handle.state::<AppState>();
+                st.hydrate_background();
+                let _ = handle.emit_to("main", "startup-ready", ());
+            });
+
             Ok(())
         })
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        let state = window.state::<AppState>();
+                        if state.close_to_tray.load(Ordering::Relaxed)
+                            && !state.quitting.load(Ordering::Relaxed)
+                        {
+                            api.prevent_close();
+                            let _ = state
+                                .player
+                                .controller
+                                .execute(PlayerControlCommand::SetPaused { paused: true });
+                            state.player.hide_host_window();
+                            let _ = window.hide();
+                        }
+                    }
                     WindowEvent::Resized(_)
                     | WindowEvent::Moved(_)
                     | WindowEvent::Focused(true)
@@ -105,6 +211,10 @@ pub fn run() {
             commands::set_external_player_path,
             commands::set_anti_capture,
             commands::get_playback_progress,
+            commands::get_window_settings,
+            commands::set_close_to_tray,
+            commands::save_vault_thumbnail,
+            commands::get_vault_thumbnails,
             commands::generate_recovery_bundle,
             commands::save_recovery_bundle_files,
         ])

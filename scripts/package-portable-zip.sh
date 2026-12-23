@@ -6,7 +6,7 @@ cd "$REPO_ROOT"
 
 source "$REPO_ROOT/scripts/env.sh"
 
-VERSION="0.1.2"
+VERSION="0.2.0"
 PKG_NAME="Quarkoad-v${VERSION}-windows-x64"
 OUT_ZIP="$REPO_ROOT/dist/${PKG_NAME}-portable.zip"
 SKIP_BUILD=0

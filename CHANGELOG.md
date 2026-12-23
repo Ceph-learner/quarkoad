@@ -5,6 +5,22 @@ All notable changes to Quarkoad will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-23
+
+### Added
+- **Arke-inspired desktop file-manager UI/UX**: frameless 40px custom titlebar (`Titlebar.tsx`) with minimize/maximize/close controls, full-viewport non-scrolling two-column shell (216px sidebar + internal scrollable workspace), Thumbnail Grid & Detail List explorer views (`localStorage` persisted), Back/Forward/Up navigation, search filter, sort selector (`name`/`size`/`time`, folders first), right-click & `⋯` context menu, keyboard shortcuts (`Enter`, `F2`, `Backspace`/`Alt+←`, `F5`, `Esc`), live active-upload badge on `传输队列`, and centered modal `RenameDialog` with non-secret `nameIssue` diagnostics.
+- **Zero-plaintext local encrypted video thumbnails**: `vault_thumbnails` SQLite table with 500-row LRU cap, authenticated XSalsa20-Poly1305 `seal_blob`/`open_blob` helpers in `vault-crypt`, loopback CORS headers (`OPTIONS` preflight), background WebView `<video>`/`<canvas>` lazy thumbnail queue (`thumbGenerator.ts`), and `libmpv` `screenshot-raw video` capture (`mpv_command_ret` + bilinear RGB PNG downsampler in `player-engine`).
+- **System tray & close behavior**: Tauri v2 tray icon (`显示 Quarkoad` / `老板键` / `退出 Quarkoad`), `CloseRequested` close-to-tray interception (pauses playback & hides video host window), and `窗口与系统托盘` setting toggle in `AboutSettingsView`.
+- **Self-verifying 4-way concurrent multipart upload**: pure-Rust incremental FIPS 180-4 `Sha1CtxTracker` (`sha1_ctx.rs`), Phase 1 `upload/pre`-first ordering (skips hashing on rapid-upload hit), single-pass hashing + aligned SHA-1 snapshots, 4-way concurrent `JoinSet` uploads when the server omits `x-oss-hash-ctx` or matches Part 1's state bit-for-bit (with pipelined sequential fallback otherwise), HTTP connection pooling (`pool_max_idle_per_host(8)`, `tcp_nodelay(true)`), and 3-second rolling upload speed meter.
+
+### Changed
+- **Non-blocking instant startup**: moved DPAPI keyring reads, `scrypt` vault unlock, and interrupted-queue recovery into `AppState::hydrate_background` (`spawn_blocking` + `Notify`), and added `L2DiskCache::open_lazy` background directory scan so the main window appears immediately.
+- **Binary size optimization**: switched `[profile.release]` to `opt-level = "s"` with `opt-level = 3` overrides on crypto/hash crates (`vault-crypt`, `crypto_secretbox`, `aes`, `scrypt`, `sha1`, `md-5`), shrinking `quarkoad.exe` from `14.63 MiB` (`v0.1.2`) down to **`11.33 MiB`** (`-22.6%`).
+- **Removed landing bloat & fixed Windows fonts**: removed `M0–M6` roadmap cards, landing hero, and bottom footer capsule; replaced serif fallback with explicit Windows sans/mono stacks (`Segoe UI Variable`/`Microsoft YaHei UI`/`Cascadia Mono`).
+
+### Fixed
+- **Bulletproof cloud filename limits & rename endpoint**: lowered `CLOUD_MAX_ENCODED_CHARS` from `240` to **`160`** with illegal-character sanitization and trailing space/dot trimming; added full-width Chinese `（N）` and `_YYYYMMDD_HHMMSS` duplicate-suffix decoding plus non-secret `name_issue` hints; updated `rename_file` URL to include `&uc_param_str=`.
+
 ## [0.1.2] - 2026-12-23
 
 ### Fixed

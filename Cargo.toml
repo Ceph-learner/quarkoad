@@ -21,7 +21,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.1.2"
+version = "0.2.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Ceph-learner/quarkoad"
@@ -55,6 +55,25 @@ libloading = "0.8"
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
 
 [profile.release]
+opt-level = "s"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[profile.release.package.vault-crypt]
+opt-level = 3
+
+[profile.release.package.crypto_secretbox]
+opt-level = 3
+
+[profile.release.package.aes]
+opt-level = 3
+
+[profile.release.package.scrypt]
+opt-level = 3
+
+[profile.release.package.sha1]
+opt-level = 3
+
+[profile.release.package.md-5]
+opt-level = 3

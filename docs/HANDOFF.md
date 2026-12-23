@@ -1,6 +1,23 @@
 # Handoff Guide
 
-## Current Status: v0.1.2 Released (Tagged `v0.1.2`)
+## Current Status: v0.2.0 Released (Tagged `v0.2.0`)
+
+### Changed in v0.2.0 (from Real Windows Feedback & Screenshots)
+- Lowered `CLOUD_MAX_ENCODED_CHARS` from `240` to `160` (max `154` chars `base32hex`, `150` chars `base64url`) with illegal-char sanitization; added full-width `（N）` & `_YYYYMMDD_HHMMSS` suffix stripping, `name_issue` hints, and `&uc_param_str=` on `file/rename`.
+- Added pure-Rust `Sha1CtxTracker` + `upload/pre`-first ordering + self-verifying 4-way concurrent OSS part uploads (`JoinSet` / `Semaphore(4)`) with pipelined sequential fallback and 3s rolling upload speed meter.
+- Made startup non-blocking (`hydrate_background` off UI thread + `L2DiskCache::open_lazy` background directory scan) so the frameless window renders instantly.
+- Added frameless 40px custom titlebar (`decorations: false`, `shadow: true`) + Tauri system tray (`close_to_tray` setting defaulting to tray).
+- Rebuilt desktop UI in a clean Arke-inspired explorer layout (removed `M0–M6` roadmap, hero, footer capsule; fixed Windows sans/mono fonts; added Grid/List views, search, sort, Back/Forward/Up, right-click context menu, keyboard shortcuts, and centered `RenameDialog`).
+- Added zero-plaintext encrypted local video thumbnail previews (`vault_thumbnails` capped at 500 rows, XSalsa20-Poly1305 `seal_blob`/`open_blob`, loopback CORS, lazy `<video>`/`<canvas>` generator, and `libmpv` `screenshot-raw video` capture).
+- Shrunk release `quarkoad.exe` from `14.63 MiB` (`v0.1.2`) to **`11.33 MiB`** via `opt-level = "s"` + `opt-level = 3` crypto overrides (`-22.6%`).
+
+### Real-Windows Items to Verify in v0.2.0
+- Frameless titlebar drag/double-click maximize/snap/resize, DPI scaling, and system tray hide/restore/boss-key/quit.
+- Rename modal on previously truncated gibberish files (and confirm `name_issue` hint + success/error message).
+- Real Quark Drive upload throughput (compare 4-way concurrent vs previous `2.8 MB/s`) and confirm no `x-oss-hash-ctx` mismatch errors.
+- Instant startup timing & lazy video thumbnail generation / `libmpv` playback frame capture.
+
+### Previous: v0.1.2 Released (Tagged `v0.1.2`)
 
 ### Fixed in v0.1.2 (from Real Windows Screenshots & Feedback)
 - Added `clamp_segment_for_cloud` (`240`-char encoded cap with extension + 8-hex-char FNV-1a hash) and Quark duplicate suffix `(N)` decoding to fix long/duplicate names turning into gibberish `未加密文件`.
